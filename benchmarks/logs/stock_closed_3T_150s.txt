@@ -1,0 +1,29 @@
+=== PRE-CHECK (cooling_profile=stock_closed) ===
+2026-12-23T10:02:34+01:00
+7728baa
+    PID %CPU %MEM COMMAND
+      1  115  0.9 exe
+     17  0.0  0.0 bash
+     19  0.0  0.0 bash
+     20  0.0  0.0 tee
+     23  0.0  0.0 ps
+               razem       użyte       wolne    dzielone   buf/cache    dostępne
+Pamięć:        15729        4343       10461         546        1805       11386
+Wymiana:        2047        2029          18
+[INIT] Built 1-bit lm_head sieve (44.6 MB) in 0.14 s
+[INIT] Loaded Ternary-Nemotron-30B-A3B (23M/6A/23E) in 10.75 s | mode=Vec-LUT-2b | sieve=1bit-Sieve | packed=8.68 GB
+[MEM-POST-LOAD] RSS=8784.2 MiB | VmSwap=0.0 MiB | T=68.0C | MHz=2900
+=== SUSTAINED RUN (150 s | 3T | window=120 tok) ===
+t_s	tok_win	tok/s	T_C	MHz	dTh	RSS_MiB	Swap_MiB
+15.0	179	15.69	76.0	2700	0	8790.3	0.0
+30.3	182	15.35	79.0	2700	0	8790.3	0.0
+45.4	211	15.82	79.0	2700	0	8790.3	0.0
+60.4	181	15.64	81.0	2700	0	8790.3	0.0
+77.0	208	15.76	83.0	2600	0	8790.3	0.0
+92.0	209	15.74	84.0	2650	0	8790.3	0.0
+107.1	183	15.78	84.0	2700	0	8790.3	0.0
+122.1	207	15.58	86.0	2600	0	8790.3	0.0
+137.1	182	15.76	87.0	2600	0	8790.3	0.0
+150.0	128	12.30	87.0	2600	0	8790.3	0.0
+[SUSTAINED 3T | Vec-LUT-2b | 1bit-Sieve] 1870 tok in 150.1 s | avg=65.0 ms (15.39 tok/s) | p50=63.2 ms (15.82 tok/s) | p99=99.1 ms | BEST=57.2 ms (17.50 tok/s)
+  breakdown: mamba=20.8 + gqa=3.5 + moe=36.7 + lm=3.8 ms/tok | T 68.0->86.0C (max 87.0C) | minMHz=2600 | dTh=0 | RSS=8790.3 MiB Swap=0.0 MiB

@@ -1,5 +1,7 @@
 # lutcore
 
+![lutcore — A 30B model on a mini PC. No GPU. 15.39 tok/s avg vs llama.cpp 4.96 tok/s on Intel N100](assets/bg.jpeg)
+
 [![CI](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml/badge.svg)](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml) · **Website:** [lutcorelab.vercel.app](https://lutcorelab.vercel.app/) · **License:** [GNU AGPL-3.0-or-later](LICENSE) · **Quickstart:** [QUICKSTART.md](QUICKSTART.md) · **Support:** [Buy Me a Coffee](https://buymeacoffee.com/lutcore)
 
 Native C++20 `Vec-LUT 2b` inference engine for **`Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF`** (`8.81 GiB`, 100% RAM-resident) optimized for single-channel DDR4 **x86-64 CPUs with AVX2 + F16C** (tested on Intel N100 Gracemont). Zero third-party runtime dependencies.
@@ -23,6 +25,7 @@ Native C++20 `Vec-LUT 2b` inference engine for **`Ternary-Nemotron-3.5-Lightning
 
 - **Parity vs `--exact-f32` (`N = 64 tok/domain`, EN + C++20 CODE):** `PPL_ratio = 0.9998` (EN) / `0.9897` (CODE), `D_KL = 0.013–0.014`, **`0/128` lost top-1** from `1-bit Sieve` *(Note: `--exact-f32` uses exact FP32 `Q2_0` GEMV with FP16 SSM state and Q8_0 router/`lm_head`)*.
 - **Long Context (`1,196-tok` Needle-in-a-Haystack):** **PASS** (exact code recall, `pp = 17.26 tok/s`, decode `15.01 tok/s` p50 at `pos = 1,196`).
+- **Reproduce & raw logs:** see [`benchmarks/`](benchmarks) and [`benchmarks/logs/stock_closed_3T_150s.txt`](benchmarks/logs/stock_closed_3T_150s.txt).
 
 ## Architecture & Key Optimizations
 - **52-layer hybrid `nemotron_h_moe`**: 23 Mamba-2 SSM (`FP16` state via hardware `F16C`) + 6 GQA (NoPE) + 23 MoE (`Top-6/128` + 1 shared `3712` split into `2×1856` → 8 equal jobs, `ReLU²`).
