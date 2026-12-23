@@ -58,6 +58,10 @@ OMP_PROC_BIND=true OMP_WAIT_POLICY=ACTIVE ./lutcore \
   --sustained-sec 150 --threads 3 --gen 120
 ```
 
+<p align="center">
+  <img src="assets/cli-screenshot.png" alt="lutcore interactive CLI chat running Ternary-Nemotron-30B-A3B at 16.51-16.86 tok/s, 64-65 C, 8.93 GiB RAM, 0.0 MiB Swap" width="560">
+</p>
+
 ## Website
 
 The project site lives in [`website/`](website): English at the root, Polish under `/pl/`. It is static and needs only Node.js 18+ to build:
