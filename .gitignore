@@ -1,0 +1,10 @@
+lutcore
+test_kernels
+test_kernels_asan
+*.o
+*.log
+*.tmp
+*.gguf
+
+# Website build output
+website/dist/

@@ -1,0 +1,59 @@
+# Copyright (c) 2026 Marcin Titkin
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run model-free unit & integration tests (-Werror)
+        run: make clean && make test
+
+      - name: Re-run tests under an OpenMP thread limit
+        run: OMP_THREAD_LIMIT=2 ./test_kernels
+
+      - name: Verify custom CXXFLAGS override safety
+        run: CXXFLAGS="-O0 -g" make clean lutcore
+
+      - name: Run ASan + UBSan unit & runtime integration tests
+        run: make test-asan
+
+      - name: Build release lutcore and enforce ISA check
+        run: make clean lutcore && make check-isa
+
+      - name: CLI error-handling smoke tests (strict exit code 1, never SIGABRT/SIGSEGV)
+        run: |
+          ./lutcore --help >/dev/null
+          ./lutcore --no-color --help >/dev/null
+          ./lutcore --help --unknown-flag >/dev/null
+          ./lutcore --unknown-flag --help >/dev/null
+          for args in \
+            "--threads 0" \
+            "--sieve-k 0" \
+            "--unknown-flag" \
+            "--model /nonexistent/file.gguf --no-banner" \
+            "--model /etc/hostname --no-banner"; do
+            set +e
+            ./lutcore $args >/dev/null 2>&1
+            rc=$?
+            set -e
+            echo "CLI [$args] -> rc=$rc"
+            test "$rc" -eq 1
+          done
+          bash -n install.sh
+          set +e
+          ./install.sh --unknown-flag >/dev/null 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 1
