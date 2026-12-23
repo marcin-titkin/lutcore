@@ -24,6 +24,7 @@ Native C++20 `Vec-LUT 2b` inference engine for **`Ternary-Nemotron-3.5-Lightning
 | **`lutcore` Opt #4 (tile-balanced MoE)** | **`external_fan` / `3T`** | **`17.09–17.39`** | **`17.13–17.55`** | **`18.17`** | **`53→72` / `0`** | **`0.0 MiB`** |
 
 - **Parity vs `--exact-f32` (`N = 64 tok/domain`, EN + C++20 CODE):** `PPL_ratio = 0.9998` (EN) / `0.9897` (CODE), `D_KL = 0.013–0.014`, **`0/128` lost top-1** from `1-bit Sieve` *(Note: `--exact-f32` uses exact FP32 `Q2_0` GEMV with FP16 SSM state and Q8_0 router/`lm_head`)*.
+- **Output fidelity vs `llama.cpp` (`e3473aa5c`, EN + PL):** factual hallucinations and Polish inflection errors appear identically in upstream `llama.cpp` on the same GGUF, confirming they come from the 1.58-bit weights rather than `lutcore` (details in [`benchmarks/README.md`](benchmarks/README.md)).
 - **Long Context (`1,196-tok` Needle-in-a-Haystack):** **PASS** (exact code recall, `pp = 17.26 tok/s`, decode `15.01 tok/s` p50 at `pos = 1,196`).
 - **Reproduce & raw logs:** see [`benchmarks/`](benchmarks) and [`benchmarks/logs/stock_closed_3T_150s.txt`](benchmarks/logs/stock_closed_3T_150s.txt).
 
