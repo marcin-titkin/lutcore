@@ -108,7 +108,7 @@ ${siteUrl ? `<link rel="canonical" href="${siteUrl}${path}">
 <div><p>${t.lead}</p><p class="cta"><a class="btn" href="#install">${t.ctaInstall}</a><a class="btn ghost" href="${REPO}">${t.ctaCode}</a></p></div>
 </header>
 <section class="wrap race" aria-label="${t.race.label}">
-<div class="race-bar"><fieldset class="seg"><legend class="vh">${t.race.conditions}</legend>${chips('cool', { closed: t.race.closed, fan: t.race.fan }, 'closed')}</fieldset><button class="btn small" type="button" data-replay>${t.race.replay}</button></div>
+<div class="race-bar"><fieldset class="seg"><legend class="vh">${t.race.conditions}</legend>${chips('cool', { closed: t.race.closed, fan: t.race.fan, maple: t.race.maple }, 'closed')}</fieldset><button class="btn small" type="button" data-replay>${t.race.replay}</button></div>
 <div class="panes">${pane('lut', 'lutcore')}${pane('llama', 'llama.cpp')}</div>
 <p class="note">${t.race.note}</p>
 </section>
@@ -121,7 +121,7 @@ ${siteUrl ? `<link rel="canonical" href="${siteUrl}${path}">
 <table>
 <caption>${t.results.caption}</caption>
 <thead><tr>${['engine', 'avg', 'p50', 'best', 'temp', 'wait'].map((c) => `<th scope="col" class="c-${c}">${t.results.cols[c]}</th>`).join('')}</tr></thead>
-${['closed', 'fan'].map((g) => `<tbody><tr class="group"><th colspan="6" scope="rowgroup">${t.results.group[g]}</th></tr>${BENCH.filter((b) => b.cooling === g).map(benchRow).join('')}</tbody>`).join('')}
+${['closed', 'fan', 'maple'].map((g) => `<tbody><tr class="group"><th colspan="6" scope="rowgroup">${t.results.group[g]}</th></tr>${BENCH.filter((b) => b.cooling === g).map(benchRow).join('')}</tbody>`).join('')}
 </table>
 <p class="note">${t.results.note}</p>
 <div class="quality"><h3>${t.results.qualityH}</h3><div>${t.results.quality.map((p) => `<p>${p}</p>`).join('')}</div></div>

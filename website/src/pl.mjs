@@ -9,16 +9,17 @@ export default {
   skip: 'Przejdź do treści',
   nav: { results: 'Wyniki', how: 'Jak działa', install: 'Instalacja', faq: 'FAQ', other: 'EN', otherLabel: 'English version' },
 
-  h1: ['Model 30B', 'na mini-PC. Bez GPU.'],
-  lead: 'lutcore to silnik w C++20, który uruchamia model językowy Ternary-Nemotron-30B-A3B na procesorze Intel N100 z 16 GB RAM. W pełni offline, średnio 15,39 tokena na sekundę.',
+  h1: ['Modele 20B–30B', 'na mini-PC. Bez GPU.'],
+  lead: 'lutcore to silnik w C++20 dla ternarnych modeli MoE na Intel N100 z 16 GB RAM, w pełni offline: 15,39–20,2 tok/s na Ternary-Nemotron-30B-A3B oraz do 65,9 tok/s (51,9 tok/s przy 1024 tok kontekstu) na Maple-Preview 20B-A1B.',
   ctaInstall: 'Zainstaluj',
   ctaCode: 'Kod na GitHubie',
 
   race: {
     label: 'Porównanie tempa generowania tekstu',
     conditions: 'Warunki pomiaru',
-    closed: 'Zamknięta obudowa',
-    fan: 'Zewnętrzny wentylator',
+    closed: 'Nemotron · Obudowa',
+    fan: 'Nemotron · Wiatrak',
+    maple: 'Maple 20B (v0.2)',
     replay: 'Odtwórz',
     threads: { 3: 'CPU, 3 wątki', 4: 'CPU, 4 wątki' },
     note: 'Symulacja w przeglądarce. Tempo pochodzi z benchmarku na Intel N100, tekst jest przykładowy, a podział na tokeny przybliżony.',
@@ -34,16 +35,16 @@ export default {
     tokens: 'tokenów',
     caption: 'Szybkość generowania na Intel N100 (GMKtec NucBox G3, 1× DDR4-3200, 15,6 GiB RAM)',
     cols: { engine: 'Silnik', avg: 'Średnio, tok/s', p50: 'Mediana', best: 'Najlepszy', temp: 'Temperatura', wait: 'Czekasz' },
-    group: { closed: 'Zamknięta obudowa', fan: 'Zewnętrzny wentylator' },
+    group: { closed: 'Nemotron-30B · Zamknięta obudowa', fan: 'Nemotron-30B · Zewnętrzny wentylator', maple: 'Maple-Preview 20B-A1B · v0.2.0 (3T vs fork prism)' },
     mode: { cpu: 'CPU', vulkan: 'Vulkan (iGPU)' },
     threads: { 3: '3 wątki', 4: '4 wątki' },
     none: 'brak danych',
-    note: 'Pomiary autora z 23 grudnia 2026, llama.cpp w wersji <code>e3473aa5c</code>. Liczy się samo generowanie, bez wczytywania promptu.',
+    note: 'Pomiary autora z 23–24 grudnia 2026 przeciwko llama.cpp <code>e3473aa5c</code> (Nemotron-30B) oraz <code>stamsam/llama.cpp</code> <code>prism</code> <code>78011e4</code> (Maple-Preview 20B). Samo generowanie; batchowy prefill w Maple osiąga 103,3 tok/s (pp24) / 71,7 tok/s (pp1024).',
     qualityH: 'A co z jakością odpowiedzi?',
     quality: [
-      'Punktem odniesienia są dokładne obliczenia FP32. Perpleksja lutcore wynosi 0,9998 tej wartości dla tekstu angielskiego i 0,9897 dla kodu C++20, więc różnica jest pomijalna.',
-      'W 128 próbach 1-bitowe sito ani razu nie zgubiło najlepszego tokenu. Kod ukryty w kontekście długości 1196 tokenów model odtworzył bezbłędnie.',
-      'To małe próbki: po 64 tokeny na dziedzinę. Oba pomiary powtórzysz u siebie, używając <code>--eval-ppl</code> i <code>--sustained-sec 150</code>.',
+      'Punktem odniesienia są dokładne obliczenia FP32. Na Nemotron-30B perpleksja lutcore wynosi 0,9998 (7-bit) / 0,9807 (6-bit <code>vpaddb</code>) dla tekstu EN i 0,9897 dla C++20. Na Maple-Preview: 0,993–1,016 (EN) i 0,918 (C++20).',
+      '1-bitowe sito zgubiło 0/128 najlepszych tokenów na Nemotronie i utrzymało 126/128 (98,44%) w słowniku 151 936 tokenów Q4_K dla Maple. Kod ukryty w kontekście 1196 tokenów Nemotron odtworzył bezbłędnie.',
+      'To kompaktowe próbki diagnostyczne (64 tokeny na dziedzinę). Oba pomiary powtórzysz u siebie przez <code>--eval-ppl</code> i <code>--sustained-sec 150</code>.',
     ],
   },
 
@@ -121,7 +122,7 @@ export default {
     stop: 'czy jak ile jest sie to na w z i do dla co mi mam moge mozna ten ta te tym jaki jaka jakie ktory po od za o u ze a albo lub nie bez przez byc bedzie moj moim moja moje mnie potrzebuje potrzebny dziala dzialac lutcore ruszy uruchomic uruchomie uzyc uzywac',
     groups: [
       { h: 'Na początek', items: [
-        { id: 'co-to', q: 'Czym jest lutcore?', k: 'projekt opis silnik inferencja llm ai do czego sluzy program', a: '<p>To program, który uruchamia duży model językowy na zwykłym procesorze. Napisany jest w C++20, nie ma zewnętrznych zależności i obsługuje jeden model: Ternary-Nemotron-3.5-Lightning-30B-A3B.</p><p>Rozmawiasz z nim w terminalu albo wywołujesz go ze skryptu.</p>' },
+        { id: 'co-to', q: 'Czym jest lutcore?', k: 'projekt opis silnik inferencja llm ai do czego sluzy program maple nemotron', a: '<p>To silnik w C++20 bez zewnętrznych zależności, który uruchamia ternarne modele MoE na zwykłym procesorze x86-64: <strong>Ternary-Nemotron-3.5-Lightning-30B-A3B</strong> oraz <strong>Maple-Preview 20B-A1B</strong> (wykrywane automatycznie z GGUF).</p><p>Rozmawiasz z nim w terminalu albo wywołujesz go ze skryptu.</p>' },
         { id: 'autor', q: 'Kto stworzył lutcore?', k: 'autor tworca wlasciciel marcin titkin programista stworzyl napisal zrobil kontakt', a: `<p>lutcore to niezależny projekt rozwijany samodzielnie przez <a href="${AUTHOR.url}">Marcina Titkina</a> — od kerneli i testów po benchmarki i stronę. Skontaktujesz się z nim przez <a href="${REPO}/issues">zgłoszenia na GitHubie</a>, a rozwój projektu możesz wesprzeć na <a href="${SUPPORT}">Buy Me a Coffee</a>.</p><p>Wagi modelu nie są częścią tego projektu i mają osobną licencję.</p>` },
         { id: 'gpu', q: 'Czy potrzebuję karty graficznej?', k: 'gpu nvidia cuda vulkan grafika radeon igpu npu', a: '<p>Nie. Wszystko liczy procesor. Na Intel N100 lutcore jest nawet szybszy niż llama.cpp na zintegrowanej grafice: 17,09 wobec 5,47 tok/s z zewnętrznym wentylatorem.</p>' },
         { id: 'wymagania', q: 'Jakie są wymagania sprzętowe?', k: 'sprzet komputer procesor cpu intel amd ryzen avx2 f16c dysk miejsce laptop minimalne', a: '<ul><li>Linux</li><li>procesor x86-64 z AVX2, F16C, FMA, BMI1/2 i MOVBE, na przykład Intel N100, Intel Core 4. generacji lub nowszy albo AMD Ryzen</li><li>16 GB RAM</li><li>około 10 GiB wolnego miejsca na dysku</li></ul><p>Swój komputer możesz <a href="#check">sprawdzić powyżej</a>.</p>' },
@@ -131,7 +132,7 @@ export default {
         { id: 'offline', q: 'Czy moje rozmowy gdzieś trafiają?', k: 'prywatnosc dane offline internet chmura wysylane bezpieczenstwo siec telemetria szpieguje', a: '<p>Nie. Silnik nie zawiera kodu sieciowego i nie zapisuje rozmów. Internet jest potrzebny tylko do instalacji i pobrania modelu.</p>' },
       ] },
       { h: 'Szybkość', items: [
-        { id: 'szybkosc', q: 'Jak szybko odpowiada?', k: 'szybkosc szybko szybki tempo tokenow token sekunde tok/s wydajnosc benchmark czas', a: '<p>Na Intel N100 średnio 15,39 tok/s w zamkniętej obudowie i około 17 tok/s z zewnętrznym wentylatorem. Odpowiedź długości 500 tokenów zajmuje więc około pół minuty.</p><p>Na innych procesorach nikt jeszcze tego nie zmierzył. <a href="#results">Zobacz wyniki</a>.</p>' },
+        { id: 'szybkosc', q: 'Jak szybko odpowiada?', k: 'szybkosc szybko szybki tempo tokenow token sekunde tok/s wydajnosc benchmark czas maple', a: '<p>Na Intel N100: <strong>Ternary-Nemotron-30B</strong> osiąga średnio 15,39 tok/s w zamkniętej obudowie (do 20,2 tok/s BEST w v0.2.0 <code>vpaddb</code>), a <strong>Maple-Preview 20B</strong> działa z prędkością <strong>63,9 tok/s śr. (65,9 BEST)</strong> przy krótkim kontekście i <strong>51,9 tok/s</strong> nawet przy 1024 tokenach.</p><p><a href="#results">Zobacz pełne wyniki</a>.</p>' },
         { id: 'dlaczego-szybciej', q: 'Dlaczego jest szybszy od llama.cpp?', k: 'llama llamacpp ollama porownanie przewaga szybkosc szybki vec-lut avx2 optymalizacja', a: '<p>Bo jest napisany pod jeden model i jeden typ procesora. Zamiast mnożyć wagi, odczytuje gotowe wyniki z małych tabel, ogranicza ruch w pamięci i równo dzieli pracę między wątki.</p><p>llama.cpp obsługuje wiele modeli i platform, więc nie może się tak wyspecjalizować. Szczegóły są w sekcji <a href="#how">Jak działa</a>.</p>' },
         { id: 'wolno', q: 'Mam mniej niż 15 tok/s. Co sprawdzić?', k: 'wolno wolny wolne wolniej spowalnia powoli przyspieszyc problem', a: '<p>Zamknij przeglądarkę i inne ciężkie programy. Na czterordzeniowym N100 konkurują one z silnikiem o przepustowość pamięci. Zostaw też domyślne 3 wątki.</p><p>Szybkość i temperaturę w trakcie rozmowy pokaże <code>/stats</code>.</p>' },
         { id: 'watki', q: 'Ile wątków ustawić?', k: 'watki threads rdzenie rdzen openmp omp', a: '<p>Trzy, czyli tyle, ile jest domyślnie. To zalecana wartość dla procesorów 4-rdzeniowych bez Hyper-Threadingu. Inną liczbę ustawisz opcją <code>--threads</code>.</p>' },
@@ -139,7 +140,7 @@ export default {
         { id: 'pierwsze-slowo', q: 'Dlaczego przy długim prompcie czekam na pierwsze słowo?', k: 'prompt dlugi czekanie start opoznienie prefill pierwszy token wczytywanie', a: '<p>Silnik czyta prompt token po tokenie, z szybkością około 17 tok/s. Tekst długości 1000 tokenów to mniej więcej minuta czekania, zanim pojawi się odpowiedź.</p>' },
       ] },
       { h: 'Model', items: [
-        { id: 'inne-modele', q: 'Czy uruchomię inny model, na przykład Llama albo Qwen?', k: 'llama qwen mistral gemma deepseek modele gguf wlasny inne', a: '<p>Nie. Kod jest dopasowany do budowy Ternary-Nemotron-3.5-Lightning-30B-A3B i innego pliku GGUF nie obsłuży. Do innych modeli użyj llama.cpp.</p>' },
+        { id: 'inne-modele', q: 'Czy uruchomię inny model, na przykład Llama albo Qwen?', k: 'llama qwen mistral gemma deepseek modele gguf wlasny inne maple', a: '<p>lutcore v0.2.0 obsługuje natywnie dwie architektury ternarnych MoE (wykrywane automatycznie z GGUF): <strong>Ternary-Nemotron-3.5-Lightning-30B-A3B</strong> (<code>nemotron_h_moe</code>) oraz <strong>Maple-Preview 20B-A1B</strong> (<code>maple</code>). Do pozostałych modeli użyj llama.cpp.</p>' },
         { id: 'pobieranie', q: 'Skąd pobrać model i ile waży?', k: 'pobrac pobieranie download huggingface plik rozmiar gib gguf sciezka sha256 dysk', a: `<p>8,81 GiB. Instalator pobierze go z <a href="${MODEL}">Hugging Face</a> i sprawdzi sumę SHA-256. Przerwane pobieranie wznowi się od miejsca, w którym stanęło.</p><p>Jeśli masz już plik, podaj jego ścieżkę: <code>./install.sh --model=/ścieżka/do/pliku.gguf</code>.</p>` },
         { id: 'jakosc', q: 'Czy 2-bitowe wagi psują odpowiedzi?', k: 'jakosc kwantyzacja dokladnosc bledy perpleksja ppl halucynacje 2-bit ternary precyzja', a: '<p>Sam silnik prawie niczego nie traci względem dokładnych obliczeń FP32 na tym samym modelu: perpleksja jest niemal identyczna, a 1-bitowe sito w 128 próbach ani razu nie zgubiło najlepszego tokenu.</p><p>Te testy nie porównują jednak modelu 2-bitowego z jego pełną wersją.</p>' },
         { id: 'polski', q: 'Czy model mówi po polsku?', k: 'polski jezyk jezyki polsku angielski tlumaczenie', a: '<p>Możesz pisać w dowolnym języku, ale jakości po polsku nikt tu nie mierzył. Testy projektu obejmują tekst angielski i kod C++20.</p>' },

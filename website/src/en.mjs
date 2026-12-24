@@ -10,16 +10,17 @@ export default {
   skip: 'Skip to content',
   nav: { results: 'Results', how: 'How it works', install: 'Install', faq: 'FAQ', other: 'PL', otherLabel: 'Wersja polska' },
 
-  h1: ['A 30B LLM', 'on a mini\u00a0PC. No\u00a0GPU.'],
-  lead: 'lutcore is a C++20 engine that runs the Ternary-Nemotron-30B-A3B language model on an Intel N100 with 16 GB of RAM. Fully offline, at 15.39 tokens per second on average.',
+  h1: ['20B–30B LLMs', 'on a mini\u00a0PC. No\u00a0GPU.'],
+  lead: 'lutcore is a C++20 engine for ternary MoE models on an Intel N100 with 16 GB of RAM, fully offline: 15.39–20.2 tok/s on Ternary-Nemotron-30B-A3B and up to 65.9 tok/s (51.9 tok/s at 1k context) on Maple-Preview 20B-A1B.',
   ctaInstall: 'Install',
   ctaCode: 'Code on GitHub',
 
   race: {
     label: 'Text generation speed comparison',
     conditions: 'Test conditions',
-    closed: 'Closed case',
-    fan: 'External fan',
+    closed: 'Nemotron · Closed',
+    fan: 'Nemotron · Fan',
+    maple: 'Maple 20B (v0.2)',
     replay: 'Replay',
     threads: { 3: 'CPU, 3 threads', 4: 'CPU, 4 threads' },
     note: 'Simulated in your browser. The pace comes from the Intel N100 benchmark, the text is a sample, and token boundaries are approximate.',
@@ -35,16 +36,16 @@ export default {
     tokens: 'tokens',
     caption: 'Generation speed on Intel N100 (GMKtec NucBox G3, 1× DDR4-3200, 15.6 GiB RAM)',
     cols: { engine: 'Engine', avg: 'Average, tok/s', p50: 'Median', best: 'Best', temp: 'Temperature', wait: 'You wait' },
-    group: { closed: 'Closed case', fan: 'External fan' },
+    group: { closed: 'Nemotron-30B · Closed case', fan: 'Nemotron-30B · External fan', maple: 'Maple-Preview 20B-A1B · v0.2.0 (3T vs prism fork)' },
     mode: { cpu: 'CPU', vulkan: 'Vulkan (iGPU)' },
     threads: { 3: '3 threads', 4: '4 threads' },
     none: 'no data',
-    note: 'Measured by the author on 23 December 2026 against llama.cpp <code>e3473aa5c</code>. Generation only, prompt reading not included.',
+    note: 'Measured by the author on 23–24 December 2026 against llama.cpp <code>e3473aa5c</code> (Nemotron-30B) and <code>stamsam/llama.cpp</code> <code>prism</code> <code>78011e4</code> (Maple-Preview 20B). Generation only; Maple batched prefill hits 103.3 tok/s (pp24) / 71.7 tok/s (pp1024).',
     qualityH: 'What about answer quality?',
     quality: [
-      'The reference is exact FP32 arithmetic. lutcore’s perplexity is 0.9998 of that value on English text and 0.9897 on C++20 code, so the difference is negligible.',
-      'In 128 trials the 1-bit sieve never lost the best token. The model also recalled a code hidden in a 1,196-token context without a mistake.',
-      'These are small samples: 64 tokens per domain. You can repeat both measurements yourself with <code>--eval-ppl</code> and <code>--sustained-sec 150</code>.',
+      'The reference is exact FP32 arithmetic. On Nemotron-30B, lutcore’s perplexity is 0.9998 (7-bit) / 0.9807 (6-bit <code>vpaddb</code>) on English text and 0.9897 on C++20 code. On Maple-Preview, PPL ratio is 0.993–1.016 (EN) and 0.918 (CODE).',
+      'The 1-bit sieve lost 0/128 top-1 hits on Nemotron and kept 126/128 (98.44%) on Maple’s 151,936-token Q4_K vocabulary. Nemotron also recalled a code hidden in a 1,196-token context without a mistake.',
+      'These are compact diagnostic samples (64 tokens per domain). You can repeat both measurements yourself with <code>--eval-ppl</code> and <code>--sustained-sec 150</code>.',
     ],
   },
 
@@ -122,7 +123,7 @@ export default {
     stop: 'a an the is are it its to of in on for and or with do does can could i my me you your how what which why when will be this that there have has need use using run runs running work works lutcore if much many get got would should am any some so not no',
     groups: [
       { h: 'Getting started', items: [
-        { id: 'what', q: 'What is lutcore?', k: 'project about engine inference llm ai purpose program', a: '<p>It is a program that runs a large language model on an ordinary processor. It is written in C++20, has no third-party dependencies and supports one model: Ternary-Nemotron-3.5-Lightning-30B-A3B.</p><p>You talk to it in the terminal or call it from a script.</p>' },
+        { id: 'what', q: 'What is lutcore?', k: 'project about engine inference llm ai purpose program maple nemotron', a: '<p>It is a C++20 inference engine with zero third-party dependencies that runs ternary MoE language models on ordinary x86-64 CPUs: <strong>Ternary-Nemotron-3.5-Lightning-30B-A3B</strong> and <strong>Maple-Preview 20B-A1B</strong> (auto-detected from GGUF metadata).</p><p>You talk to it in the terminal or call it from a script.</p>' },
         { id: 'author', q: 'Who created lutcore?', k: 'author creator maker owner marcin titkin developer who made wrote created contact', a: `<p>lutcore is an independent solo project by <a href="${AUTHOR.url}">Marcin Titkin</a>, who writes the engine, runs the benchmarks and maintains the site. You can reach him through <a href="${REPO}/issues">GitHub issues</a> or support development on <a href="${SUPPORT}">Buy Me a Coffee</a>.</p><p>The model weights are not part of this project and have their own license.</p>` },
         { id: 'gpu', q: 'Do I need a graphics card?', k: 'gpu nvidia cuda vulkan graphics radeon igpu npu', a: '<p>No. The processor does everything. On an Intel N100, lutcore even beats llama.cpp running on the integrated graphics: 17.09 against 5.47 tok/s with an external fan.</p>' },
         { id: 'requirements', q: 'What are the hardware requirements?', k: 'computer pc processor cpu intel amd ryzen avx2 f16c disk space laptop minimum specs', a: '<ul><li>Linux</li><li>an x86-64 processor with AVX2, F16C, FMA, BMI1/2 and MOVBE, such as an Intel N100, a 4th gen or newer Intel Core, or an AMD Ryzen</li><li>16 GB of RAM</li><li>about 10 GiB of free disk space</li></ul><p>You can <a href="#check">check your machine above</a>.</p>' },
@@ -132,7 +133,7 @@ export default {
         { id: 'offline', q: 'Do my chats leave my computer?', k: 'privacy private data offline internet cloud sent security network telemetry spy', a: '<p>No. The engine contains no network code and does not save chats. You only need the internet to install it and download the model.</p>' },
       ] },
       { h: 'Speed', items: [
-        { id: 'speed', q: 'How fast does it answer?', k: 'speed fast tokens token per second tok/s performance benchmark time', a: '<p>On an Intel N100 it averages 15.39 tok/s in a closed case and about 17 tok/s with an external fan. A 500-token answer therefore takes about half a minute.</p><p>Nobody has measured it on other processors yet. <a href="#results">See the results</a>.</p>' },
+        { id: 'speed', q: 'How fast does it answer?', k: 'speed fast tokens token per second tok/s performance benchmark time maple', a: '<p>On an Intel N100: <strong>Ternary-Nemotron-30B</strong> averages 15.39 tok/s in a closed case (up to 20.2 tok/s peak with v0.2.0 <code>vpaddb</code>), and <strong>Maple-Preview 20B</strong> runs at <strong>63.9 tok/s avg (65.9 peak)</strong> on short context and <strong>51.9 tok/s</strong> even at 1,024 tokens.</p><p><a href="#results">See the full results</a>.</p>' },
         { id: 'why-faster', q: 'Why is it faster than llama.cpp?', k: 'llama llamacpp ollama comparison advantage speed fast vec-lut avx2 optimization', a: '<p>Because it is written for one model and one type of processor. Instead of multiplying weights it reads finished results from small tables, moves less data through memory and splits work evenly between threads.</p><p>llama.cpp supports many models and platforms, so it cannot specialize this far. See <a href="#how">How it works</a> for details.</p>' },
         { id: 'slow', q: 'I get less than 15 tok/s. What should I check?', k: 'slow slower speedup faster problem', a: '<p>Close your browser and other heavy programs. On a four-core N100 they compete with the engine for memory bandwidth. Keep the default 3 threads, too.</p><p><code>/stats</code> shows speed and temperature during a chat.</p>' },
         { id: 'threads', q: 'How many threads should I use?', k: 'threads cores core openmp omp', a: '<p>Three, which is the default. That is the recommended value for 4-core processors without Hyper-Threading. Use <code>--threads</code> to change it.</p>' },
@@ -140,7 +141,7 @@ export default {
         { id: 'first-word', q: 'Why do I wait for the first word after a long prompt?', k: 'prompt long waiting start latency delay prefill first token reading', a: '<p>The engine reads the prompt token by token, at about 17 tok/s. A 1,000-token text means roughly a minute of waiting before the answer starts.</p>' },
       ] },
       { h: 'Model', items: [
-        { id: 'other-models', q: 'Can I run another model, such as Llama or Qwen?', k: 'llama qwen mistral gemma deepseek models gguf custom different other', a: '<p>No. The code is built around Ternary-Nemotron-3.5-Lightning-30B-A3B and will not load other GGUF files. Use llama.cpp for other models.</p>' },
+        { id: 'other-models', q: 'Can I run another model, such as Llama or Qwen?', k: 'llama qwen mistral gemma deepseek models gguf custom different other maple', a: '<p>lutcore v0.2.0 natively supports two ternary MoE architectures (auto-dispatched from GGUF): <strong>Ternary-Nemotron-3.5-Lightning-30B-A3B</strong> (<code>nemotron_h_moe</code>) and <strong>Maple-Preview 20B-A1B</strong> (<code>maple</code>). Use llama.cpp for general models.</p>' },
         { id: 'download', q: 'Where do I get the model and how big is it?', k: 'download huggingface file size gib gguf path sha256 disk', a: `<p>It is 8.81 GiB. The installer downloads it from <a href="${MODEL}">Hugging Face</a> and verifies its SHA-256 checksum. An interrupted download resumes where it stopped.</p><p>If you already have the file, pass its path: <code>./install.sh --model=/path/to/file.gguf</code>.</p>` },
         { id: 'quality', q: 'Do 2-bit weights hurt the answers?', k: 'quality quantization accuracy errors perplexity ppl hallucinations 2-bit ternary precision', a: '<p>The engine itself loses almost nothing against exact FP32 arithmetic on the same model: perplexity is nearly identical, and the 1-bit sieve never lost the best token in 128 trials.</p><p>These tests do not compare the 2-bit model with its full-precision version.</p>' },
         { id: 'languages', q: 'Which languages does the model speak?', k: 'language languages polish english german translation multilingual', a: '<p>You can write in any language, but the project only tests English text and C++20 code. Nobody has measured quality in other languages here.</p>' },
