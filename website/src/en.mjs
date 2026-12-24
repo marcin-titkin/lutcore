@@ -30,8 +30,8 @@ export default {
   },
 
   results: {
-    h2: 'Three times faster than llama.cpp on the same hardware',
-    lead: 'In a closed case, on three threads, lutcore is 3.1 times faster than llama.cpp. Move the slider to see how long you would wait for an answer.',
+    h2: 'Up to 3.1× faster than llama.cpp on the same hardware',
+    lead: 'On three threads, lutcore is 3.1× faster than llama.cpp on Nemotron-30B (15.39 vs 4.96 tok/s) and 2.0× faster than the prism fork on Maple-Preview 20B (63.87 vs 31.28 tok/s). Move the slider to see how long you would wait.',
     slider: 'Answer length',
     tokens: 'tokens',
     caption: 'Generation speed on Intel N100 (GMKtec NucBox G3, 1× DDR4-3200, 15.6 GiB RAM)',

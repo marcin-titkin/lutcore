@@ -29,8 +29,8 @@ export default {
   },
 
   results: {
-    h2: 'Trzy razy szybciej niż llama.cpp na tym samym sprzęcie',
-    lead: 'W zamkniętej obudowie i na trzech wątkach lutcore jest 3,1 raza szybszy od llama.cpp. Przesuń suwak, żeby zobaczyć, ile poczekasz na odpowiedź.',
+    h2: 'Do 3,1× szybciej niż llama.cpp na tym samym sprzęcie',
+    lead: 'Na trzech wątkach lutcore jest 3,1× szybszy od llama.cpp na Nemotron-30B (15,39 vs 4,96 tok/s) i 2,0× szybszy od forka prism na Maple-Preview 20B (63,87 vs 31,28 tok/s). Przesuń suwak, żeby zobaczyć czas oczekiwania.',
     slider: 'Długość odpowiedzi',
     tokens: 'tokenów',
     caption: 'Szybkość generowania na Intel N100 (GMKtec NucBox G3, 1× DDR4-3200, 15,6 GiB RAM)',
