@@ -24,7 +24,7 @@ export default {
     threads: { 3: 'CPU, 3 wątki', 4: 'CPU, 4 wątki' },
     note: 'Symulacja w przeglądarce. Tempo pochodzi z benchmarku na Intel N100, tekst jest przykładowy, a podział na tokeny przybliżony.',
     done: 'gotowe w {t}',
-    text: 'Procesor N100 ma jeden kanał pamięci DDR4 i to ona, a nie liczba rdzeni, wyznacza granicę szybkości. Każdy token wymaga odczytania wag z RAM. lutcore trzyma je w 2 bitach i nie mnoży ich przez aktywacje. Dla każdej pary liczb przygotowuje małą tabelę gotowych wyników, a potem tylko odczytuje z niej właściwe pole. Jedna instrukcja AVX2 robi 32 takie odczyty naraz. Pamięć pracuje wtedy na około 97% swojego limitu.',
+    text: 'Procesor Intel N100 ma jeden kanał pamięci DDR4 i to on — a nie liczba rdzeni — wyznacza granicę szybkości lokalnego AI. lutcore to silnik napisany od zera w C++20 bez zewnętrznych zależności, który minimalizuje ruch danych w RAM na każdym tokenie. Na tym samym 6-watowym mini-PC odpala Ternary-Nemotron-30B w tempie 15,4–20,2 tok/s (3,1× szybciej niż llama.cpp) i Maple-Preview 20B w tempie 63,9–65,9 tok/s (2× szybciej niż fork prism), trzymając ponad 51 tok/s nawet przy 1024 tokenach kontekstu i 0 MiB swapu.',
     chunk: 4,
   },
 
@@ -49,8 +49,8 @@ export default {
   },
 
   how: {
-    h2: 'Zamiast mnożyć, odczytuje z tabeli',
-    lead: 'Wagi modelu mają tylko trzy wartości: −1, 0 i +1. Para wag daje więc dziewięć możliwych wyników. lutcore liczy je raz dla każdej pary aktywacji, a potem jedną instrukcją <code>vpshufb</code> odczytuje wynik dla 32 wierszy macierzy naraz.',
+    h2: 'Dlaczego lutcore jest szybki na 6W CPU',
+    lead: 'Wagi modeli ternarnych przyjmują tylko trzy wartości: −1, 0 i +1. Zamiast ogólnych mnożeń zmiennoprzecinkowych, lutcore korzysta z kompaktowych tabel w pamięci podręcznej procesora zaprojektowanych pod sprzęt ograniczony pasmem RAM.',
     act: 'Para aktywacji',
     table: 'Tabela wyników',
     tableHint: 'Kliknij pole, żeby nadać wybranemu wierszowi te wagi.',
@@ -59,12 +59,12 @@ export default {
     row: 'Wiersz',
     read: 'Z tabeli',
     exact: 'Dokładnie',
-    restH: 'Skąd reszta przyspieszenia',
+    restH: 'Co dostajesz w lutcore v0.2.0 od razu po uruchomieniu',
     rest: [
-      { h: '1-bitowe sito', p: 'Zanim silnik wybierze słowo, zgrubnie odsiewa 131 072 kandydatów i dokładnie liczy tylko 1024 najlepszych.', bars: [['Pełna warstwa', 374, '374 MB/token'], ['Z sitem', 44.6, '44,6 MB/token']] },
-      { h: 'Równy podział pracy', p: 'Obliczenia ekspertów MoE są pocięte na kafelki, więc żaden wątek nie czeka na pozostałe.', bars: [['Wątek 1', 155, '155 kafelków'], ['Wątek 2', 155, '155 kafelków'], ['Wątek 3', 154, '154 kafelki']] },
-      { h: 'Stan Mamba-2 w FP16', p: 'Pamięć 23 warstw Mamba-2 zajmuje połowę miejsca, więc przez DDR4 przechodzi połowa danych.', bars: [['FP32', 48.2, '48,2 MB'], ['FP16', 24.1, '24,1 MB']] },
-      { h: 'Ładowanie bez swapu', p: 'Podczas pakowania wag silnik na bieżąco zwalnia bufor pliku z pamięci. Model wczytuje się w około 10,6 s, a w swapie ląduje 0,0 MiB.' },
+      { h: 'Dwa modele w jednej binarce bez zależności', p: 'Automatycznie rozpoznaje Ternary-Nemotron-30B-A3B (8,81 GiB, 15,4–20,2 tok/s) i Maple-Preview 20B-A1B (5,49 GiB, 63,9–65,9 tok/s) wprost z pliku GGUF.', bars: [['Maple 20B', 65.9, '65,9 tok/s'], ['Nemotron 30B', 20.2, '20,2 tok/s']] },
+      { h: 'Szybki także w długich rozmowach', p: 'Maple-Preview trzyma 51,9 tok/s nawet przy 1024 tokenach kontekstu (prefill 103,3 tok/s); Nemotron-30B bezbłędnie przechodzi test Needle-in-a-Haystack na 1196 tokenach.', bars: [['Maple pos=24', 63.9, '63,9 tok/s'], ['Maple pos=1024', 51.9, '51,9 tok/s']] },
+      { h: 'Zero swapu i chłodna praca 6W', p: '100% offline, bez kodu sieciowego i telemetrii. Mieści się w 16 GB RAM z 0,0 MiB swapu i 0 przypadków throttlingu termicznego w 150-sekundowych testach ciągłych.' },
+      { h: 'Zweryfikowana jakość i rygor testów', p: '47 testów jednostkowych i integracyjnych pod ASan + UBSan, utwardzony parser GGUF i tokenizer BPE oraz zweryfikowany parytet perpleksji (0,98–1,016) wobec referencji FP32.' },
     ],
   },
 

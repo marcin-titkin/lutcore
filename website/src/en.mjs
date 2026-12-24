@@ -25,7 +25,7 @@ export default {
     threads: { 3: 'CPU, 3 threads', 4: 'CPU, 4 threads' },
     note: 'Simulated in your browser. The pace comes from the Intel N100 benchmark, the text is a sample, and token boundaries are approximate.',
     done: 'done in {t}',
-    text: 'The N100 has a single DDR4 memory channel, and that channel, not the core count, sets the speed limit. Every token means reading weights from RAM. lutcore stores them in 2 bits and never multiplies them by activations. For each pair of numbers it prepares a small table of finished results, then just reads the right cell. One AVX2 instruction does 32 of those reads at once. Memory then runs at about 97% of its limit. The other work is split into equal tiles, so no thread sits waiting for the rest.',
+    text: 'The Intel N100 has a single DDR4 memory channel, and that channel—not the core count—sets the speed limit for local AI. lutcore is written from scratch in C++20 with zero dependencies to move far less data across RAM on every token. On the same 6W mini PC, it runs Ternary-Nemotron-30B at 15.4–20.2 tok/s (3.1× faster than llama.cpp) and Maple-Preview 20B at 63.9–65.9 tok/s (2× faster than the prism fork), staying above 51 tok/s even at 1,024 tokens of context with 0 MiB swap.',
     chunk: 6,
   },
 
@@ -50,8 +50,8 @@ export default {
   },
 
   how: {
-    h2: 'It looks answers up instead of multiplying',
-    lead: 'The model’s weights take only three values: −1, 0 and +1. A pair of weights therefore has nine possible results. lutcore computes them once per pair of activations, then a single <code>vpshufb</code> instruction reads the result for 32 matrix rows at once.',
+    h2: 'Why lutcore is fast on a 6W CPU',
+    lead: 'Ternary model weights take only three values: −1, 0 and +1. Instead of running generic floating-point multiplications, lutcore uses compact cache-resident lookup tables designed specifically for memory-bandwidth-limited x86-64 CPUs.',
     act: 'Activation pair',
     table: 'Result table',
     tableHint: 'Click a cell to give the selected row those weights.',
@@ -60,12 +60,12 @@ export default {
     row: 'Row',
     read: 'From table',
     exact: 'Exact',
-    restH: 'Where the rest of the speed comes from',
+    restH: 'What lutcore v0.2.0 delivers out of the box',
     rest: [
-      { h: '1-bit sieve', p: 'Before picking a word, the engine roughly screens 131,072 candidates and computes only the best 1,024 exactly.', bars: [['Full layer', 374, '374 MB/token'], ['With sieve', 44.6, '44.6 MB/token']] },
-      { h: 'Evenly split work', p: 'Mixture-of-experts work is cut into tiles, so no thread waits for the others.', bars: [['Thread 1', 155, '155 tiles'], ['Thread 2', 155, '155 tiles'], ['Thread 3', 154, '154 tiles']] },
-      { h: 'Mamba-2 state in FP16', p: 'The memory of the 23 Mamba-2 layers takes half the space, so half the data crosses DDR4.', bars: [['FP32', 48.2, '48.2 MB'], ['FP16', 24.1, '24.1 MB']] },
-      { h: 'Loading without swap', p: 'While packing weights, the engine keeps releasing the file’s page cache. The model loads in about 10.6 s with 0.0 MiB in swap.' },
+      { h: 'Two models, one zero-dependency binary', p: 'Auto-detects Ternary-Nemotron-30B-A3B (8.81 GiB, 15.4–20.2 tok/s) and Maple-Preview 20B-A1B (5.49 GiB, 63.9–65.9 tok/s) directly from GGUF metadata.', bars: [['Maple 20B', 65.9, '65.9 tok/s'], ['Nemotron 30B', 20.2, '20.2 tok/s']] },
+      { h: 'Fast even in long conversations', p: 'Maple-Preview sustains 51.9 tok/s at 1,024 tokens of context (103.3 tok/s prompt prefill); Nemotron-30B passes 1,196-token Needle-in-a-Haystack without error.', bars: [['Maple pos=24', 63.9, '63.9 tok/s'], ['Maple pos=1024', 51.9, '51.9 tok/s']] },
+      { h: 'Zero swap & cool 6W operation', p: '100% offline with zero network code or telemetry. Fits cleanly in 16 GB RAM with 0.0 MiB swap and 0 thermal throttling across 150-second sustained runs.' },
+      { h: 'Verified quality & engineering rigor', p: '47 unit and integration tests passing under ASan + UBSan, hardened GGUF loader & BPE tokenizer, and verified perplexity parity (0.98–1.016) against exact FP32 reference.' },
     ],
   },
 
