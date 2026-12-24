@@ -2,7 +2,7 @@
 
 ![lutcore — A 30B model on a mini PC. No GPU. 15.39 tok/s avg vs llama.cpp 4.96 tok/s on Intel N100](assets/bg.jpeg)
 
-[![CI](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml/badge.svg)](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml) · **Website:** [lutcorelab.vercel.app](https://lutcorelab.vercel.app/) · **License:** [GNU AGPL-3.0-or-later](LICENSE) · **Quickstart:** [QUICKSTART.md](QUICKSTART.md) · **Support:** [Buy Me a Coffee](https://buymeacoffee.com/lutcore)
+[![CI](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml/badge.svg)](https://github.com/marcin-titkin/lutcore/actions/workflows/ci.yml) · **Website:** [lutcorelab.vercel.app](https://lutcorelab.vercel.app/) · **License:** [GNU AGPL-3.0-or-later](LICENSE) · **Quickstart:** [QUICKSTART.md](QUICKSTART.md) · **Support:**[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-lutcore-FFDD00?logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lutcore)
 
 Native C++20 `Vec-LUT 2b` inference engine for **`Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF`** (`8.81 GiB`, 100% RAM-resident) optimized for single-channel DDR4 **x86-64 CPUs with AVX2 + F16C** (tested on Intel N100 Gracemont). Zero third-party runtime dependencies.
 
