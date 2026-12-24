@@ -110,7 +110,9 @@ struct CliUi {
 
     void print_ready_card(const char *mode_str, const char *sieve_str,
                           double load_s, double rss_mib, double swap_mib,
-                          int threads, int ctx_len, int max_gen, double temp_c, double mhz) const {
+                          int threads, int ctx_len, int max_gen, double temp_c, double mhz,
+                          const char *model_name = "Ternary-Nemotron-30B-A3B",
+                          const char *arch_desc  = "(23M / 6A / 23E)") const {
         if (quiet) return;
         char tbuf[32], mbuf[32];
         if (temp_c >= 0.0) std::snprintf(tbuf, sizeof(tbuf), "%.0f°C", temp_c);
@@ -120,8 +122,8 @@ struct CliUi {
 
         std::fprintf(stderr, "  %s╭─%s %slutcore · Ready%s %s─────────────────────────────────────────╮%s\n",
                      e_teal(), e_reset(), e_bold(), e_reset(), e_teal(), e_reset());
-        std::fprintf(stderr, "  %s│%s  %sModel%s    %sTernary-Nemotron-30B-A3B%s %s(23M / 6A / 23E)%s\n",
-                     e_teal(), e_reset(), e_dim(), e_reset(), e_bold(), e_reset(), e_dim(), e_reset());
+        std::fprintf(stderr, "  %s│%s  %sModel%s    %s%s%s %s%s%s\n",
+                     e_teal(), e_reset(), e_dim(), e_reset(), e_bold(), model_name, e_reset(), e_dim(), arch_desc, e_reset());
         std::fprintf(stderr, "  %s│%s  %sKernel%s   %s%s%s + %s%s%s\n",
                      e_teal(), e_reset(), e_dim(), e_reset(), e_emerald(), mode_str, e_reset(), e_cyan(), sieve_str, e_reset());
         std::fprintf(stderr, "  %s│%s  %sMemory%s   %s%.2f GiB RAM%s · %s%.1f MiB Swap%s · loaded in %.1fs\n",

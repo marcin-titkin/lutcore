@@ -1,6 +1,6 @@
 # RESULTS.md — `lutcore` Author Measurement Ledger
 
-Every number in this file carries an explicit **status** (`measured`, `THROTTLED`, `falsified`, or `unmeasured`) and applies solely to **`Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF`** (`8.81 GiB`, 52 layers: 23 Mamba-2 + 6 GQA + 23 MoE). Units: decimal `MB = 10^6 B`, `GB/s = 10^9 B/s`, binary `MiB` / `GiB` for RSS and swap.
+Every number in this file carries an explicit **status** (`measured`, `THROTTLED`, `falsified`, or `unmeasured`) and covers **`Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF`** (`8.81 GiB`, 52 layers: 23 Mamba-2 + 6 GQA + 23 MoE) and **`deepgrove/maple-preview`** (`5.49 GiB`, 24 layers: 18 SWA-512 + 6 Global + 256E Top-8 MoE, added in `v0.2.0`). Units: decimal `MB = 10^6 B`, `GB/s = 10^9 B/s`, binary `MiB` / `GiB` for RSS and swap.
 
 ---
 
@@ -90,3 +90,36 @@ All `lutcore` runs use `Vec-LUT 2b (g=64)` + `1-bit lm_head Sieve (Top-1024)` + 
 | `--topk 5` MoE (vs native `Top-6`) | `18.47` vs `17.48 tok/s` (`+5.7%`, `moe 29.1 ms`) | `EN 1.0526 / CODE 1.0665` (**FAIL**) | `falsified` — not lossless (`top-1`: `82.8%` EN / `92.2%` CODE) |
 | `--topk 4` MoE (vs native `Top-6`) | `20.37` vs `17.48 tok/s` (`+16.5%`, `moe 24.5 ms`) | `EN 1.1666 / CODE 1.1810` (**FAIL**) | `falsified` — severe degradation (`top-1`: `68.8%` EN) |
 | Suffix / N-gram speculative decoding (`bs=2..4`, `L≥4`) | `11.66` vs `15.12 tok/s` (`47.0%` accept, `moe +11.8 ms/tok`) | exact (lossless) | `falsified` — batch `B=4` activates ~18–20 unique MoE experts instead of 6 |
+
+---
+
+## 6. `v0.2.0` — Maple-Preview 20B-A1B & 6-bit `vpaddb` Kernel
+
+Measured on the same GMKtec NucBox G3 (Intel N100, 1× DDR4-3200, 15.6 GiB RAM) using `maple-preview-TQ2_0-head-Q4_K.gguf` (`5.49 GiB`, 20.21B total / ~0.87B active, MIT weights). Baseline: [`stamsam/llama.cpp`](https://github.com/stamsam/llama.cpp) (`prism` @ `78011e4`, built with `-DGGML_NATIVE=ON` including AVX-VNNI).
+
+### 6.1 Head-to-Head Speed & Long-Context Progression
+
+| Engine / Revision | Scenario / Threads | Prefill (tok/s) | Decode `avg` (tok/s) | Decode `p50` (tok/s) | Decode `BEST` (tok/s) | `ms/tok` (`gqa / moe / lm`) | `T` (°C) / `dTh` | `VmRSS` / `VmSwap` | Status |
+|---|---|---:|---:|---:|---:|---|---|---|---|
+| `stamsam/llama.cpp` (`prism` `78011e4`) | `llama-bench` `3T` (`pp128`/`tg128`) | `71.08 ± 0.83` | `31.28 ± 0.67` | — | — | — | — | — | `measured` |
+| `stamsam/llama.cpp` (`prism` `78011e4`) | `llama-bench` `4T` (`pp128`/`tg128`) | `77.44 ± 0.32` | `33.57 ± 1.20` | — | — | — | — | — | `measured` |
+| `lutcore` Maple v1 (initial port) | `3T`, `pos=24` (`gen 150`) | `30.01` | `29.83` | `44.64` | `47.51` | `10.0 / 19.1 / 4.4` | `78→86` / `0` | `5.54 GiB` / `0.0 MiB` | `measured` |
+| `lutcore` + 2 MiB Hugepage Arena + 1-team OMP | `3T`, `pos=24` (`gen 150`) | `58.53` | `47.75` | `50.68` | `56.07` | `5.9 / 12.0 / 3.1` | `69→73` / `0` | `5.55 GiB` / `0.0 MiB` | `measured` |
+| `lutcore` 150 s sustained (`5,673 tok`) | `3T`, `window=120` | — | `45.36` | `49.30` | `55.89` | `6.2 / 12.6 / 3.2` | `55→74` / `0` | `5.51 GiB` / `35.2 MiB` | `measured` |
+| `lutcore` + Batched Prefill + `-72` barriers + L1d Sieve | `3T`, `pos=24` / `pp128` | `71–80` / `73.95` | `51.16` | `54.13` | `59.32` | `5.6 / 11.2 / 2.7` | `65→69` / `0` | `5.55 GiB` / `0.0 MiB` | `measured` |
+| **`lutcore` v0.2.0 (`vpaddb` + Head-major FP16 KV + 2-pass FlashDecoding)** | **`3T`, `pos=24` (`gen 120`)** | **`103.27`** | **`63.87`** | **`64.45`** | **`65.92`** | **`4.0 / 9.2 / 2.5`** | **`67→79` / `0`** | **`5.51 GiB` / `0.0 MiB`** | **`measured`** |
+| **`lutcore` v0.2.0 (`pos=1024`, before KV opt: `27.07 avg` / `gqa 19.4 ms`)** | **`3T`, `pos=1024` (`gen 120`)** | **`71.73`** | **`50.87`** | **`51.89`** | **`53.06`** | **`7.0 / 9.8 / 2.8`** | **`66→70` / `0`** | **`5.52 GiB` / `0.0 MiB`** | **`measured`** |
+
+- **Raw logs:** [`benchmarks/logs/maple_lutcore_sustained150.txt`](benchmarks/logs/maple_lutcore_sustained150.txt), [`benchmarks/logs/maple_llamacpp_bench.txt`](benchmarks/logs/maple_llamacpp_bench.txt).
+- **Standalone 128 MiB microbenchmark (`3T`, `GOMP_SPINCOUNT=10000`):** `STREAM read = 18.23 GB/s` (4T: `20.15 GB/s`); `VecLutTQ2` 7-bit = `18.35 GB/s` → 6-bit `vpaddb` = **`20.86 GB/s` (`+13.7%`)**.
+
+### 6.2 Parity Verification (`N = 64 tok/domain`, `3T`, `PPL_ratio ≤ 1.03` gate)
+
+| Model & Kernel | Domain | `--exact-f32` PPL | `Vec-LUT 2b` PPL | `PPL_ratio` | `D_KL` | `top-1` vs Exact | `1-bit Sieve` top-1 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Maple-Preview (7-bit LUT) | `EN` (tech) | `214.7106` | `213.2818` | **`0.99335`** | `0.0291` | `87.50%` (`56/64`) | **`64/64` (`100.0%`)** |
+| Maple-Preview (7-bit LUT) | `CODE` (C++20) | `52.7802` | `48.4730` | **`0.91839`** | `0.0808` | `90.62%` (`58/64`) | **`62/64` (`96.88%`)** |
+| Maple-Preview (6-bit `vpaddb`) | `EN` (tech) | `214.7106` | `218.1938` | **`1.01622`** | `0.0352` | `89.06%` (`57/64`) | — |
+| Nemotron-30B (6-bit `vpaddb`, `20.20 tok/s BEST`) | `EN` (tech) | `150.1695` | `147.2756` | **`0.98073`** | `0.0108` | **`95.31%` (`61/64`)** | — |
+
+*(Note: `N = 64 tok/domain` is a compact diagnostic sample; `make test` + `make test-asan` additionally run 47 model-free kernel, GGUF, BPE, and synthetic mini-GGUF integration checks under ASan + UBSan.)*

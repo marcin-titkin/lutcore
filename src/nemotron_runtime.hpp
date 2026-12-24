@@ -859,6 +859,12 @@ public:
         prof.total_ms += (now_ms() - t_all0);
         return next_id;
     }
+
+    void step_prefill_batch(const int32_t *toks, int n_toks, int pos0, StepProfile &prof) {
+        for (int i = 0; i < n_toks; ++i) {
+            step_token(toks[i], pos0 + i, prof, false);
+        }
+    }
 };
 
 } // namespace nem

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "cli_ui.hpp"
+#include "maple_runtime.hpp"
 #include "nemotron_runtime.hpp"
 #include <algorithm>
 #include <cmath>
@@ -50,9 +51,11 @@ static void read_mem_mib(double &rss, double &swp) {
 }
 
 // Encodes ChatML user turn safely: parses template special tokens, but treats user text strictly as plain text (no prompt injection).
-static std::vector<int32_t> encode_chat_user_safe(const nem::BpeTokenizer &tok, const std::string &user_text, bool first_turn) {
+static std::vector<int32_t> encode_chat_user_safe(const nem::BpeTokenizer &tok, const std::string &user_text,
+                                                  bool first_turn, bool add_think = false) {
     const std::string prefix = first_turn ? "<|im_start|>user\n" : "\n<|im_start|>user\n";
-    const std::string suffix = "<|im_end|>\n<|im_start|>assistant\n";
+    const std::string suffix = add_think ? "<|im_end|>\n<|im_start|>assistant\n<think>\n"
+                                         : "<|im_end|>\n<|im_start|>assistant\n";
     auto ids = tok.encode(prefix, true);
     auto body = tok.encode(user_text, false);
     auto tail = tok.encode(suffix, true);
@@ -63,7 +66,9 @@ static std::vector<int32_t> encode_chat_user_safe(const nem::BpeTokenizer &tok, 
 
 static int parse_int_arg(const char *flag, const char *val, int min_v, int max_v);
 
-static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int max_gen) {
+template <typename RuntimeT>
+static void run_chat_loop(RuntimeT &rt, const nem::CliUi &ui, int max_gen) {
+    const bool is_maple = (rt.gguf.arch == "maple");
     std::printf("  %sType your message below%s %s(/help for commands · /quit to exit)%s\n\n",
                 ui.c_dim(), ui.c_reset(), ui.c_muted(), ui.c_reset());
     int pos = 0;
@@ -105,6 +110,12 @@ static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int ma
             double rss = 0, swp = 0; read_mem_mib(rss, swp);
             const double avg_tps = (total_gen_ms > 0.0) ? (1000.0 * total_gen_toks / total_gen_ms) : 0.0;
             const double T = read_pkg_temp_c();
+            const double mhz = read_cpu_mhz();
+            char tbuf[32], mbuf[32];
+            if (T >= 0.0) std::snprintf(tbuf, sizeof(tbuf), "%.1f°C", T);
+            else std::snprintf(tbuf, sizeof(tbuf), "N/A");
+            if (mhz >= 0.0) std::snprintf(mbuf, sizeof(mbuf), "%.0f MHz", mhz);
+            else std::snprintf(mbuf, sizeof(mbuf), "N/A");
             std::printf("\n  %s╭─ Session Stats ──────────────────────────────────────────╮%s\n", ui.c_teal(), ui.c_reset());
             std::printf("  %s│%s  %sTurns%s      %d  ·  %sGenerated%s %d tok  ·  %sAvg%s %s%.2f tok/s%s\n",
                         ui.c_teal(), ui.c_reset(), ui.c_dim(), ui.c_reset(), turns,
@@ -112,9 +123,9 @@ static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int ma
             std::printf("  %s│%s  %sContext%s    %d / %d (%d%%)  ·  %smax_gen%s %d\n",
                         ui.c_teal(), ui.c_reset(), ui.c_dim(), ui.c_reset(), pos, rt.max_seq, (pos * 100) / rt.max_seq,
                         ui.c_dim(), ui.c_reset(), max_gen);
-            std::printf("  %s│%s  %sHardware%s   %s%.1f°C%s · %.0f MHz · %.2f GiB RAM · %.1f MiB Swap\n",
-                        ui.c_teal(), ui.c_reset(), ui.c_dim(), ui.c_reset(), ui.c_temp(T), T, ui.c_reset(),
-                        read_cpu_mhz(), rss / 1024.0, swp);
+            std::printf("  %s│%s  %sHardware%s   %s%s%s · %s · %.2f GiB RAM · %.1f MiB Swap\n",
+                        ui.c_teal(), ui.c_reset(), ui.c_dim(), ui.c_reset(), ui.c_temp(T), tbuf, ui.c_reset(),
+                        mbuf, rss / 1024.0, swp);
             std::printf("  %s╰──────────────────────────────────────────────────────────╯%s\n\n", ui.c_teal(), ui.c_reset());
             continue;
         }
@@ -127,7 +138,7 @@ static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int ma
         }
         if (line.empty()) continue;
 
-        auto toks = encode_chat_user_safe(rt.gguf.tokenizer, line, first_turn);
+        auto toks = encode_chat_user_safe(rt.gguf.tokenizer, line, first_turn, is_maple);
         if (static_cast<int>(toks.size()) >= rt.max_seq - 2) {
             std::printf("  %s! prompt too long (%zu tok >= ctx %d) — shorten prompt or increase --ctx%s\n\n",
                         ui.c_yellow(), toks.size(), rt.max_seq, ui.c_reset());
@@ -138,15 +149,18 @@ static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int ma
             rt.reset_state();
             pos = 0;
             first_turn = true;
-            toks = encode_chat_user_safe(rt.gguf.tokenizer, line, true);
+            toks = encode_chat_user_safe(rt.gguf.tokenizer, line, true, is_maple);
         }
         first_turn = false;
 
         nem::StepProfile pf{};
         int32_t next_id = 0;
-        for (std::size_t i = 0; i < toks.size(); ++i) {
-            next_id = rt.step_token(toks[i], pos++, pf, i + 1 == toks.size());
+        if (toks.size() > 1) {
+            const int n_pf = static_cast<int>(toks.size()) - 1;
+            rt.step_prefill_batch(toks.data(), n_pf, pos, pf);
+            pos += n_pf;
         }
+        next_id = rt.step_token(toks.back(), pos++, pf, true);
 
         double gen_ms = 0.0;
         int n_gen = 0;
@@ -194,7 +208,8 @@ static void run_chat_loop(nem::NemotronRuntime &rt, const nem::CliUi &ui, int ma
     }
 }
 
-static void run_sustained(nem::NemotronRuntime &rt, const std::vector<int32_t> &prompt_toks,
+template <typename RuntimeT>
+static void run_sustained(RuntimeT &rt, const std::vector<int32_t> &prompt_toks,
                           int threads, int sustained_sec, int window_gen, bool veclut, bool sieve) {
     const double t_start = nem::now_ms();
     const double T0 = read_pkg_temp_c();
@@ -219,9 +234,12 @@ static void run_sustained(nem::NemotronRuntime &rt, const std::vector<int32_t> &
         int pos = 0;
         nem::StepProfile pf{};
         int32_t next_id = 0;
-        for (std::size_t i = 0; i < prompt_toks.size(); ++i) {
-            next_id = rt.step_token(prompt_toks[i], pos++, pf, i + 1 == prompt_toks.size());
+        if (prompt_toks.size() > 1) {
+            const int n_pf = static_cast<int>(prompt_toks.size()) - 1;
+            rt.step_prefill_batch(prompt_toks.data(), n_pf, pos, pf);
+            pos += n_pf;
         }
+        next_id = rt.step_token(prompt_toks.back(), pos++, pf, true);
         for (int i = 0; i < window_gen; ++i) {
             if (next_id == rt.gguf.hp.eos_id) break;
             nem::StepProfile sp{};
@@ -265,14 +283,18 @@ static void run_sustained(nem::NemotronRuntime &rt, const std::vector<int32_t> &
         const double p50 = all_ms[n_done / 2];
         const double p99 = all_ms[static_cast<std::size_t>(n_done * 0.99)];
         const double best = all_ms.front();
+        const char *full_head_label = (rt.gguf.arch == "maple") ? "Full-Q4_K" : "Full-Q8_0";
+        char min_mhz_buf[32];
+        if (min_mhz < 99998.0) std::snprintf(min_mhz_buf, sizeof(min_mhz_buf), "%.0f", min_mhz);
+        else std::snprintf(min_mhz_buf, sizeof(min_mhz_buf), "N/A");
         std::printf("[SUSTAINED %dT | %s | %s] %d tok in %.1f s | avg=%.1f ms (%.2f tok/s) | p50=%.1f ms (%.2f tok/s) | p99=%.1f ms | BEST=%.1f ms (%.2f tok/s)\n",
-                    threads, veclut ? "Vec-LUT-2b" : "Exact-FP32", sieve ? "1bit-Sieve" : "Full-Q8_0",
+                    threads, veclut ? "Vec-LUT-2b" : "Exact-FP32", sieve ? "1bit-Sieve" : full_head_label,
                     n_done, (nem::now_ms() - t_start) / 1000.0,
                     avg, 1000.0 / avg, p50, 1000.0 / p50, p99, best, 1000.0 / best);
-        std::printf("  breakdown: mamba=%.1f + gqa=%.1f + moe=%.1f + lm=%.1f ms/tok | T %.1f->%.1fC (max %.1fC) | minMHz=%.0f | dTh=%lu | RSS=%.1f MiB Swap=%.1f MiB\n",
+        std::printf("  breakdown: mamba=%.1f + gqa=%.1f + moe=%.1f + lm=%.1f ms/tok | T %.1f->%.1fC (max %.1fC) | minMHz=%s | dTh=%lu | RSS=%.1f MiB Swap=%.1f MiB\n",
                     total_prof.mamba_ms / n_done, total_prof.gqa_ms / n_done,
                     total_prof.moe_ms / n_done, total_prof.lm_ms / n_done,
-                    T0, T1, max_temp, min_mhz, static_cast<unsigned long>(th1 - th0), rss, swp);
+                    T0, T1, max_temp, min_mhz_buf, static_cast<unsigned long>(th1 - th0), rss, swp);
     }
 }
 
@@ -304,7 +326,8 @@ static int parse_int_arg(const char *flag, const char *val, int min_v, int max_v
     return static_cast<int>(v);
 }
 
-static void run_eval_ppl(nem::NemotronRuntime &rt, const std::vector<int32_t> &toks,
+template <typename RuntimeT>
+static void run_eval_ppl(RuntimeT &rt, const std::vector<int32_t> &toks,
                          const std::string &dump_path, const std::string &ref_path,
                          bool veclut, bool sieve, bool eval_sieve_top1 = false) {
     if (eval_sieve_top1) {
@@ -381,11 +404,11 @@ static void run_eval_ppl(nem::NemotronRuntime &rt, const std::vector<int32_t> &t
                 if (pr > 1e-12) kl_i += pr * (lr - static_cast<double>(logp_cand[v]));
             }
             if (pred_cand == pred_ref) ++top1_hits;
-            sum_kl += std::max(0.0, kl_i);
+            sum_kl += (std::isnan(kl_i) ? kl_i : std::max(0.0, kl_i));
         }
     }
     const double el_s = (nem::now_ms() - t0) / 1000.0;
-    if (sieve) {
+    if (eval_sieve_top1 || sieve) {
         std::printf("[EVAL-TOP1 | %s | 1bit-Sieve] N=%d tok in %.1f s (%.2f tok/s)",
                     veclut ? "Vec-LUT-2b" : "Exact-FP32", N, el_s, N / el_s);
         if (fin.is_open()) {
@@ -396,8 +419,9 @@ static void run_eval_ppl(nem::NemotronRuntime &rt, const std::vector<int32_t> &t
         return;
     }
     const double ppl_cand = std::exp(sum_nll_cand / N);
-    std::printf("[EVAL-PPL | %s | Full-Q8_0] N=%d tok in %.1f s (%.2f tok/s) | PPL=%.4f",
-                veclut ? "Vec-LUT-2b" : "Exact-FP32", N, el_s, N / el_s, ppl_cand);
+    const char *full_head_label = (rt.gguf.arch == "maple") ? "Full-Q4_K" : "Full-Q8_0";
+    std::printf("[EVAL-PPL | %s | %s] N=%d tok in %.1f s (%.2f tok/s) | PPL=%.4f",
+                veclut ? "Vec-LUT-2b" : "Exact-FP32", full_head_label, N, el_s, N / el_s, ppl_cand);
     if (fin.is_open()) {
         const double ppl_ref = std::exp(sum_nll_ref / N);
         const double ppl_rat = std::exp((sum_nll_cand - sum_nll_ref) / N);
@@ -412,7 +436,7 @@ static void print_usage(const char *prog) {
         "Usage: %s --model <path.gguf> [options]\n"
         "  (or set environment variable LUTCORE_MODEL_PATH / NEMOTRON_MODEL_PATH)\n\n"
         "Options:\n"
-        "  --model <path>         Path to Ternary-Nemotron-30B-A3B GGUF file\n"
+        "  --model <path>         Path to GGUF file (Ternary-Nemotron-30B-A3B or Maple-Preview)\n"
         "  --chat                 Interactive multi-turn BPE chat mode\n"
         "  --prompt <text>        Single ChatML-wrapped prompt\n"
         "  --prompt-file <path>   Read prompt from file\n"
@@ -466,10 +490,16 @@ try {
         return argv[++idx];
     };
 
-    // Pre-scan for -h / --help so help works even alongside other/unknown flags
+    // Pre-scan for -h / --help (skip values of value-taking flags so --prompt "--help" does not trigger help)
     bool show_help = false;
+    auto flag_takes_val = [](const std::string &f) {
+        return f == "--model" || f == "--tokens" || f == "--prompt" || f == "--prompt-file" ||
+               f == "--raw-prompt" || f == "--eval-ppl" || f == "--dump-logp" || f == "--ref-logp" ||
+               f == "--sustained-sec" || f == "--threads" || f == "--gen" || f == "--ctx" || f == "--sieve-k";
+    };
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (flag_takes_val(a)) { ++i; continue; }
         if (a == "-h" || a == "--help") show_help = true;
         else if (a == "--no-color") no_color = true;
         else if (a == "--no-banner") no_banner = true;
@@ -500,11 +530,15 @@ try {
         else if (a == "--ctx") ctx_len = parse_int_arg("--ctx", require_next(i, a), 512, 65536);
         else if (a == "--exact-f32") veclut = false;
         else if (a == "--no-sieve") sieve = false;
-        else if (a == "--sieve-k") sieve_k = parse_int_arg("--sieve-k", require_next(i, a), 1, 131072);
+        else if (a == "--sieve-k") sieve_k = parse_int_arg("--sieve-k", require_next(i, a), 1, 262144);
         else if (a == "--no-color") no_color = true;
         else if (a == "--no-banner") no_banner = true;
         else if (a == "--quiet") print_text = false;
         else throw std::invalid_argument("Unknown option: " + a + " (use --help)");
+    }
+
+    if (eval_sieve_top1 && !sieve) {
+        throw std::invalid_argument("--eval-sieve-top1 cannot be combined with --no-sieve");
     }
 
     // P0.2: --eval-ppl requires full logits for valid PPL/KL (disable 1-bit Sieve unless explicitly testing top-1)
@@ -540,131 +574,148 @@ try {
     }
 
     const int eff_ctx = std::min(65536, std::max(ctx_len, gen_n + 512));
-    nem::NemotronRuntime rt;
-    rt.sieve_k = sieve_k;
-    const double t_ld0 = nem::now_ms();
-    rt.load(model_path, veclut, sieve, threads, eff_ctx,
-            [&](int cur, int tot) { ui.print_progress(cur, tot, (nem::now_ms() - t_ld0) / 1000.0); });
-    const double load_s = (nem::now_ms() - t_ld0) / 1000.0;
 
-    double rss0 = 0, swp0 = 0;
-    read_mem_mib(rss0, swp0);
-    if (chat_mode && !no_banner) {
-        ui.print_ready_card(veclut ? "Vec-LUT 2b" : "Exact-FP32",
-                            sieve ? "1-bit Sieve" : "Full Q8_0",
-                            load_s, rss0, swp0, threads, eff_ctx, gen_n,
-                            read_pkg_temp_c(), read_cpu_mhz());
-    } else {
-        std::fprintf(stderr, "[MEM-POST-LOAD] RSS=%.1f MiB | VmSwap=%.1f MiB | T=%.1fC | MHz=%.0f\n",
-                     rss0, swp0, read_pkg_temp_c(), read_cpu_mhz());
-    }
+    auto run_with_runtime = [&](auto &rt) -> int {
+        rt.sieve_k = sieve_k;
+        const double t_ld0 = nem::now_ms();
+        rt.load(model_path, veclut, sieve, threads, eff_ctx,
+                [&](int cur, int tot) { ui.print_progress(cur, tot, (nem::now_ms() - t_ld0) / 1000.0); });
+        const double load_s = (nem::now_ms() - t_ld0) / 1000.0;
+        const bool is_maple = (rt.gguf.arch == "maple");
+        const char *full_head_label = is_maple ? "Full Q4_K" : "Full Q8_0";
+        const char *arch_tag = is_maple ? "MAPLE" : "NEMOTRON";
 
-    if (chat_mode) {
-        run_chat_loop(rt, ui, gen_n);
-        return 0;
-    }
-
-    if (!eval_file.empty()) {
-        const std::string text = read_entire_file(eval_file);
-        auto toks = rt.gguf.tokenizer.encode(text, false);
-        const std::size_t total_toks = toks.size();
-        if (gen_explicit && static_cast<int>(toks.size()) > gen_n + 1) {
-            toks.resize(static_cast<std::size_t>(gen_n + 1));
-            std::fprintf(stderr, "[INFO] --eval-ppl truncated to %d/%zu tokens via --gen.\n", gen_n, total_toks);
+        double rss0 = 0, swp0 = 0;
+        read_mem_mib(rss0, swp0);
+        if (chat_mode && !no_banner) {
+            const char *m_name = is_maple ? "Maple-Preview-20B-A1B" : "Ternary-Nemotron-30B-A3B";
+            const char *m_arch = is_maple ? "(18 SWA-512 / 6 Global / 256E top-8)" : "(23M / 6A / 23E)";
+            ui.print_ready_card(veclut ? "Vec-LUT 2b" : "Exact-FP32",
+                                sieve ? "1-bit Sieve" : full_head_label,
+                                load_s, rss0, swp0, threads, eff_ctx, gen_n,
+                                read_pkg_temp_c(), read_cpu_mhz(), m_name, m_arch);
+        } else {
+            std::fprintf(stderr, "[MEM-POST-LOAD] RSS=%.1f MiB | VmSwap=%.1f MiB | T=%.1fC | MHz=%.0f\n",
+                         rss0, swp0, read_pkg_temp_c(), read_cpu_mhz());
         }
-        run_eval_ppl(rt, toks, dump_logp, ref_logp, veclut, sieve, eval_sieve_top1);
-        return 0;
-    }
 
-    std::vector<int32_t> prompt_toks;
-    if (has_prompt) {
-        prompt_toks = raw_prompt
-            ? rt.gguf.tokenizer.encode(prompt_text, true)
-            : encode_chat_user_safe(rt.gguf.tokenizer, prompt_text, true);
-        if (dump_tokens) {
-            std::fprintf(stderr, "[BPE %zu tok]: ", prompt_toks.size());
-            for (std::size_t i = 0; i < prompt_toks.size(); ++i)
-                std::fprintf(stderr, "%d%s", prompt_toks[i], (i + 1 < prompt_toks.size() ? "," : "\n"));
+        if (chat_mode) {
+            run_chat_loop(rt, ui, gen_n);
+            return 0;
         }
-    } else {
-        std::stringstream ss(tokens_csv);
-        std::string item;
-        while (std::getline(ss, item, ',')) {
-            if (!item.empty()) {
-                prompt_toks.push_back(parse_int_arg("--tokens", item.c_str(), 0, rt.gguf.hp.vocab_size - 1));
+
+        if (!eval_file.empty()) {
+            const std::string text = read_entire_file(eval_file);
+            auto toks = rt.gguf.tokenizer.encode(text, false);
+            const std::size_t total_toks = toks.size();
+            if (gen_explicit && static_cast<int>(toks.size()) > gen_n + 1) {
+                toks.resize(static_cast<std::size_t>(gen_n + 1));
+                std::fprintf(stderr, "[INFO] --eval-ppl truncated to %d/%zu tokens via --gen.\n", gen_n, total_toks);
+            }
+            run_eval_ppl(rt, toks, dump_logp, ref_logp, veclut, sieve, eval_sieve_top1);
+            return 0;
+        }
+
+        std::vector<int32_t> prompt_toks;
+        if (has_prompt) {
+            prompt_toks = raw_prompt
+                ? rt.gguf.tokenizer.encode(prompt_text, true)
+                : encode_chat_user_safe(rt.gguf.tokenizer, prompt_text, true, is_maple);
+            if (dump_tokens) {
+                std::fprintf(stderr, "[BPE %zu tok]: ", prompt_toks.size());
+                for (std::size_t i = 0; i < prompt_toks.size(); ++i)
+                    std::fprintf(stderr, "%d%s", prompt_toks[i], (i + 1 < prompt_toks.size() ? "," : "\n"));
+            }
+        } else {
+            std::stringstream ss(tokens_csv);
+            std::string item;
+            while (std::getline(ss, item, ',')) {
+                if (!item.empty()) {
+                    prompt_toks.push_back(parse_int_arg("--tokens", item.c_str(), 0, rt.gguf.hp.vocab_size - 1));
+                }
             }
         }
-    }
-    if (prompt_toks.empty()) throw std::invalid_argument("Prompt cannot be empty");
-    if (static_cast<int>(prompt_toks.size()) + gen_n > rt.max_seq) {
-        throw std::invalid_argument("Prompt (" + std::to_string(prompt_toks.size()) + " tok) + --gen (" +
-                                    std::to_string(gen_n) + ") exceeds --ctx (" + std::to_string(rt.max_seq) + ")");
-    }
-
-    if (sustained_sec > 0) {
-        run_sustained(rt, prompt_toks, threads, sustained_sec, gen_n, veclut, sieve);
-        return 0;
-    }
-
-    double T0 = read_pkg_temp_c();
-    uint64_t th0 = read_throttle_count();
-
-    const double t_pf0 = nem::now_ms();
-    nem::StepProfile pf_prof{};
-    int32_t next_id = 0;
-    int pos = 0;
-    for (size_t i = 0; i < prompt_toks.size(); ++i) {
-        const bool is_last = (i + 1 == prompt_toks.size());
-        next_id = rt.step_token(prompt_toks[i], pos++, pf_prof, is_last);
-    }
-    const double pf_s = (nem::now_ms() - t_pf0) / 1000.0;
-    std::fprintf(stderr, "[PREFILL] %zu tok in %.2f s (%.2f tok/s)\n",
-                 prompt_toks.size(), pf_s, (pf_s > 0 ? prompt_toks.size() / pf_s : 0.0));
-
-    nem::StepProfile dec_prof{};
-    std::vector<double> step_ms;
-    step_ms.reserve(gen_n);
-
-    if (print_text) std::printf("--- OUTPUT ---\n");
-    for (int i = 0; i < gen_n; ++i) {
-        if (print_text) {
-            const std::string piece = rt.gguf.decode_token(next_id);
-            std::fwrite(piece.data(), 1, piece.size(), stdout);
-            std::fflush(stdout);
+        if (prompt_toks.empty()) throw std::invalid_argument("Prompt cannot be empty");
+        if (static_cast<int>(prompt_toks.size()) + gen_n > rt.max_seq) {
+            throw std::invalid_argument("Prompt (" + std::to_string(prompt_toks.size()) + " tok) + --gen (" +
+                                        std::to_string(gen_n) + ") exceeds --ctx (" + std::to_string(rt.max_seq) + ")");
         }
-        if (next_id == rt.gguf.hp.eos_id) break;
-        if (i + 1 == gen_n) break; // No need to run an extra forward pass whose output token is discarded
-        nem::StepProfile sp{};
-        next_id = rt.step_token(next_id, pos++, sp, true);
-        dec_prof.mamba_ms += sp.mamba_ms;
-        dec_prof.gqa_ms   += sp.gqa_ms;
-        dec_prof.moe_ms   += sp.moe_ms;
-        dec_prof.lm_ms    += sp.lm_ms;
-        dec_prof.total_ms += sp.total_ms;
-        step_ms.push_back(sp.total_ms);
-    }
-    if (print_text) std::printf("\n--- END ---\n");
 
-    double T1 = read_pkg_temp_c();
-    uint64_t th1 = read_throttle_count();
-    double rss = 0, swp = 0;
-    read_mem_mib(rss, swp);
+        if (sustained_sec > 0) {
+            run_sustained(rt, prompt_toks, threads, sustained_sec, gen_n, veclut, sieve);
+            return 0;
+        }
 
-    const int n_done = static_cast<int>(step_ms.size());
-    if (n_done > 0) {
-        std::vector<double> s = step_ms;
-        std::sort(s.begin(), s.end());
-        const double avg = dec_prof.total_ms / n_done;
-        const double p50 = s[n_done / 2];
-        const double best = s.front();
-        std::printf("[NEMOTRON %dT | %s | %s] %d tok | avg=%.1f ms (%.2f tok/s) | p50=%.1f ms (%.2f tok/s) | BEST=%.1f ms (%.2f tok/s)\n",
-                    threads, veclut ? "Vec-LUT-2b" : "Exact-FP32", sieve ? "1bit-Sieve" : "Full-Q8_0",
-                    n_done, avg, 1000.0 / avg, p50, 1000.0 / p50, best, 1000.0 / best);
-        std::printf("  breakdown: mamba=%.1f + gqa=%.1f + moe=%.1f + lm=%.1f ms/tok | T %.1f->%.1fC | MHz=%.0f | dTh=%lu | RSS=%.1f MiB Swap=%.1f MiB\n",
-                    dec_prof.mamba_ms / n_done, dec_prof.gqa_ms / n_done, dec_prof.moe_ms / n_done, dec_prof.lm_ms / n_done,
-                    T0, T1, read_cpu_mhz(), static_cast<unsigned long>(th1 - th0), rss, swp);
+        double T0 = read_pkg_temp_c();
+        uint64_t th0 = read_throttle_count();
+
+        const double t_pf0 = nem::now_ms();
+        nem::StepProfile pf_prof{};
+        int32_t next_id = 0;
+        int pos = 0;
+        if (prompt_toks.size() > 1) {
+            const int n_pf = static_cast<int>(prompt_toks.size()) - 1;
+            rt.step_prefill_batch(prompt_toks.data(), n_pf, pos, pf_prof);
+            pos += n_pf;
+        }
+        next_id = rt.step_token(prompt_toks.back(), pos++, pf_prof, true);
+        const double pf_s = (nem::now_ms() - t_pf0) / 1000.0;
+        std::fprintf(stderr, "[PREFILL] %zu tok in %.2f s (%.2f tok/s)\n",
+                     prompt_toks.size(), pf_s, (pf_s > 0 ? prompt_toks.size() / pf_s : 0.0));
+
+        nem::StepProfile dec_prof{};
+        std::vector<double> step_ms;
+        step_ms.reserve(gen_n);
+
+        if (print_text) std::printf("--- OUTPUT ---\n");
+        for (int i = 0; i < gen_n; ++i) {
+            if (print_text) {
+                const std::string piece = rt.gguf.decode_token(next_id);
+                std::fwrite(piece.data(), 1, piece.size(), stdout);
+                std::fflush(stdout);
+            }
+            if (next_id == rt.gguf.hp.eos_id) break;
+            if (i + 1 == gen_n) break; // No need to run an extra forward pass whose output token is discarded
+            nem::StepProfile sp{};
+            next_id = rt.step_token(next_id, pos++, sp, true);
+            dec_prof.mamba_ms += sp.mamba_ms;
+            dec_prof.gqa_ms   += sp.gqa_ms;
+            dec_prof.moe_ms   += sp.moe_ms;
+            dec_prof.lm_ms    += sp.lm_ms;
+            dec_prof.total_ms += sp.total_ms;
+            step_ms.push_back(sp.total_ms);
+        }
+        if (print_text) std::printf("\n--- END ---\n");
+
+        double T1 = read_pkg_temp_c();
+        uint64_t th1 = read_throttle_count();
+        double rss = 0, swp = 0;
+        read_mem_mib(rss, swp);
+
+        const int n_done = static_cast<int>(step_ms.size());
+        if (n_done > 0) {
+            std::vector<double> s = step_ms;
+            std::sort(s.begin(), s.end());
+            const double avg = dec_prof.total_ms / n_done;
+            const double p50 = s[n_done / 2];
+            const double best = s.front();
+            std::printf("[%s %dT | %s | %s] %d tok | avg=%.1f ms (%.2f tok/s) | p50=%.1f ms (%.2f tok/s) | BEST=%.1f ms (%.2f tok/s)\n",
+                        arch_tag, threads, veclut ? "Vec-LUT-2b" : "Exact-FP32", sieve ? "1bit-Sieve" : full_head_label,
+                        n_done, avg, 1000.0 / avg, p50, 1000.0 / p50, best, 1000.0 / best);
+            std::printf("  breakdown: mamba=%.1f + gqa=%.1f + moe=%.1f + lm=%.1f ms/tok | T %.1f->%.1fC | MHz=%.0f | dTh=%lu | RSS=%.1f MiB Swap=%.1f MiB\n",
+                        dec_prof.mamba_ms / n_done, dec_prof.gqa_ms / n_done, dec_prof.moe_ms / n_done, dec_prof.lm_ms / n_done,
+                        T0, T1, read_cpu_mhz(), static_cast<unsigned long>(th1 - th0), rss, swp);
+        }
+        return 0;
+    };
+
+    const std::string detected_arch = nem::GgufFile::peek_arch(model_path);
+    if (detected_arch == "maple") {
+        nem::MapleRuntime rt;
+        return run_with_runtime(rt);
     }
-    return 0;
+    nem::NemotronRuntime rt;
+    return run_with_runtime(rt);
 } catch (const std::exception &e) {
     std::fprintf(stderr, "Error: %s\n", e.what());
     return 1;

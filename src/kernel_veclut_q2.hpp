@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 namespace nem {
@@ -161,8 +162,8 @@ struct VecLutAct {
 };
 
 inline void prepare_veclut_act_range(const float *x, int g_beg, int g_end, VecLutAct &act) noexcept {
-    const __m128 vmin = _mm_set1_ps(-127.0f), vmax = _mm_set1_ps(127.0f);
-    const __m128i bias8_128 = _mm_set1_epi8(static_cast<char>(128));
+    const __m128 vmin = _mm_set1_ps(-63.0f), vmax = _mm_set1_ps(63.0f);
+    const __m128i bias64 = _mm_set1_epi8(64);
 
     for (int g = g_beg; g < g_end; ++g) {
         const float *xg = x + g * 64;
@@ -171,7 +172,7 @@ inline void prepare_veclut_act_range(const float *x, int g_beg, int g_end, VecLu
             const float s = std::fabs(xg[p * 2]) + std::fabs(xg[p * 2 + 1]);
             if (s > max_pair) max_pair = s;
         }
-        const float sc = (max_pair > 1e-12f) ? (max_pair / 127.0f) : 0.0f;
+        const float sc = (max_pair > 1e-12f) ? (max_pair / 63.0f) : 0.0f;
         const float inv = (sc > 1e-12f) ? (1.0f / sc) : 0.0f;
         act.x_sc[g] = sc;
         int8_t *lg = act.lut.data() + static_cast<std::size_t>(g) * 512ULL;
@@ -185,8 +186,8 @@ inline void prepare_veclut_act_range(const float *x, int g_beg, int g_end, VecLu
             const __m128i r2 = _mm_cvtps_epi32(_mm_max_ps(vmin, _mm_min_ps(vmax, _mm_add_ps(base, vx1))));
             const __m128i p01 = _mm_packs_epi32(r0, r1);
             const __m128i p23 = _mm_packs_epi32(r2, r1);
-            // Pre-bias to uint8 [1..255] via xor 0x80 -> eliminates 32 vpxor instructions per 64w group in hot loop!
-            _mm_storeu_si128(reinterpret_cast<__m128i *>(lg + p * 16), _mm_xor_si128(_mm_packs_epi16(p01, p23), bias8_128));
+            // Pre-bias to uint8 [1..127] (+64) so v0 + v1 <= 254 via vpaddb (cuts unpack/vpaddw in half!)
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(lg + p * 16), _mm_add_epi8(_mm_packs_epi16(p01, p23), bias64));
         }
     }
 }
@@ -205,7 +206,7 @@ inline void gemv_veclut_q2_1t_tile(
     const uint8_t *idx_tile, const uint16_t *sc_tile, const VecLutAct &act, int ng, float *y32) noexcept {
     const __m256i mask0f = _mm256_set1_epi8(0x0F);
     const __m256i zero   = _mm256_setzero_si256();
-    const __m256i bias_tot = _mm256_set1_epi16(32 * 128); // 4096
+    const __m256i bias_tot = _mm256_set1_epi16(32 * 64); // 2048
 
     __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
     __m256 acc2 = _mm256_setzero_ps(), acc3 = _mm256_setzero_ps();
@@ -215,7 +216,9 @@ inline void gemv_veclut_q2_1t_tile(
         const int8_t  *lg = act.lut.data() + static_cast<std::size_t>(g) * 512ULL;
         if (g + 1 < ng) {
             _mm_prefetch(reinterpret_cast<const char *>(ig + 512), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char *>(ig + 576), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char *>(ig + 640), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char *>(ig + 768), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char *>(ig + 896), _MM_HINT_T0);
         }
         __m256i sum_lo = zero;
         __m256i sum_hi = zero;
@@ -228,17 +231,13 @@ inline void gemv_veclut_q2_1t_tile(
             const __m256i lut0 = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(lg + (p * 2 + 0) * 16)));
             const __m256i lut1 = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(lg + (p * 2 + 1) * 16)));
 
-            // Pre-biased uint8 [1..255] directly from vpshufb -> ZERO vpxor in hot loop!
-            const __m256i v0 = _mm256_shuffle_epi8(lut0, lo_nib);
-            const __m256i v1 = _mm256_shuffle_epi8(lut1, hi_nib);
+            const __m256i v01 = _mm256_add_epi8(_mm256_shuffle_epi8(lut0, lo_nib), _mm256_shuffle_epi8(lut1, hi_nib));
 
-            sum_lo = _mm256_add_epi16(sum_lo, _mm256_unpacklo_epi8(v0, zero));
-            sum_hi = _mm256_add_epi16(sum_hi, _mm256_unpackhi_epi8(v0, zero));
-            sum_lo = _mm256_add_epi16(sum_lo, _mm256_unpacklo_epi8(v1, zero));
-            sum_hi = _mm256_add_epi16(sum_hi, _mm256_unpackhi_epi8(v1, zero));
+            sum_lo = _mm256_add_epi16(sum_lo, _mm256_unpacklo_epi8(v01, zero));
+            sum_hi = _mm256_add_epi16(sum_hi, _mm256_unpackhi_epi8(v01, zero));
         }
 
-        // Subtract 32*128 = 4096 to recover exact signed int16 dot-product per row
+        // Subtract 32*64 = 2048 to recover exact signed int16 dot-product per row
         sum_lo = _mm256_sub_epi16(sum_lo, bias_tot);
         sum_hi = _mm256_sub_epi16(sum_hi, bias_tot);
 

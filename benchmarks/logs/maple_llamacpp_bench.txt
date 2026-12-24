@@ -1,0 +1,8 @@
+| model                          |       size |     params | backend    | threads |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --------------: | -------------------: |
+| maple ?B TQ2_0 - 2.06 bpw ternary |   5.49 GiB |    20.21 B | CPU        |       3 |           pp128 |         71.08 ± 0.83 |
+| maple ?B TQ2_0 - 2.06 bpw ternary |   5.49 GiB |    20.21 B | CPU        |       3 |           tg128 |         31.28 ± 0.67 |
+| maple ?B TQ2_0 - 2.06 bpw ternary |   5.49 GiB |    20.21 B | CPU        |       4 |           pp128 |         77.44 ± 0.32 |
+| maple ?B TQ2_0 - 2.06 bpw ternary |   5.49 GiB |    20.21 B | CPU        |       4 |           tg128 |         33.57 ± 1.20 |
+
+build: 78011e4 (1)

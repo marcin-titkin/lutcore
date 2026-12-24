@@ -1,0 +1,17 @@
+[INIT] Built 1-bit Q4_K lm_head sieve (39.5 MB) in 0.15 s
+[INIT] Loaded Maple-Preview (24L: 18 SWA-512 + 6 Global | 256E top-8) in 12.61 s | mode=Vec-LUT-2b | sieve=1bit-Sieve | packed=4.98 GB
+[MEM-POST-LOAD] RSS=5637.4 MiB | VmSwap=35.3 MiB | T=55.0C | MHz=2086
+=== SUSTAINED RUN (150 s | 3T | window=120 tok) ===
+t_s	tok_win	tok/s	T_C	MHz	dTh	RSS_MiB	Swap_MiB
+15.1	449	37.50	60.0	2801	0	5638.7	35.2
+30.1	443	35.04	63.0	2700	0	5638.7	35.2
+45.1	485	37.87	69.0	2900	0	5638.7	35.2
+60.2	616	48.78	70.0	2702	0	5638.7	35.2
+75.2	623	49.37	72.0	2794	0	5638.7	35.2
+90.2	613	48.54	70.0	2799	0	5638.8	35.2
+105.4	612	49.36	70.0	2800	0	5638.8	35.2
+120.4	622	49.30	73.0	2698	0	5638.8	35.2
+135.5	625	49.49	73.0	2700	0	5638.8	35.2
+150.0	585	48.29	74.0	2736	0	5638.8	35.2
+[SUSTAINED 3T | Vec-LUT-2b | 1bit-Sieve] 5673 tok in 150.0 s | avg=22.0 ms (45.36 tok/s) | p50=20.3 ms (49.30 tok/s) | p99=70.2 ms | BEST=17.9 ms (55.89 tok/s)
+  breakdown: mamba=0.0 + gqa=6.2 + moe=12.6 + lm=3.2 ms/tok | T 55.0->75.0C (max 74.0C) | minMHz=2698 | dTh=0 | RSS=5638.8 MiB Swap=35.2 MiB

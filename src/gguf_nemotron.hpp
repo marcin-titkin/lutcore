@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <functional>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -32,6 +33,7 @@ struct NemotronHparams {
     int d_model = 2688;
     int vocab_size = 131072;
     int n_head = 32;
+    int n_head_kv = 0; // scalar KV head count (used by maple; nemotron uses n_head_kv_arr)
     int head_dim = 128;
     int ssm_d_conv = 4;
     int ssm_d_inner = 4096;
@@ -45,10 +47,16 @@ struct NemotronHparams {
     float rms_eps = 1e-5f;
     float expert_weights_scale = 2.5f;
     bool expert_weights_norm = true;
+    int expert_gating_func = 1; // 1 = softmax
+    float rope_freq_base = 10000.0f;
+    int rope_dim = 0;
+    int sliding_window = 0;
     int32_t bos_id = 1;
     int32_t eos_id = 11;
     std::vector<int> n_head_kv_arr;
     std::vector<int> ff_len_arr;
+    std::vector<uint8_t> sliding_window_pattern;
+    std::vector<float> swiglu_clamp_exp;
 };
 
 class GgufFile {
@@ -94,6 +102,83 @@ public:
         merges.clear();
         data_base = 0;
         file_size = 0;
+    }
+
+    static std::string peek_arch(const std::string &path) {
+        const int pfd = ::open(path.c_str(), O_RDONLY);
+        if (pfd < 0) return "";
+        struct stat st{};
+        if (::fstat(pfd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 24) {
+            ::close(pfd);
+            return "";
+        }
+        const std::size_t fsz = static_cast<std::size_t>(st.st_size);
+        const std::size_t map_sz = std::min<std::size_t>(fsz, 4ULL * 1024ULL * 1024ULL);
+        void *p = mmap(nullptr, map_sz, PROT_READ, MAP_PRIVATE, pfd, 0);
+        ::close(pfd);
+        if (p == MAP_FAILED) return "";
+        const auto *buf = static_cast<const uint8_t *>(p);
+        std::string found;
+        auto cleanup = [&]() { munmap(p, map_sz); };
+        std::size_t off = 0;
+        auto rem = [&]() -> std::size_t { return map_sz - off; };
+        auto rpod = [&](auto &v) -> bool {
+            if (sizeof(v) > rem()) return false;
+            std::memcpy(&v, buf + off, sizeof(v));
+            off += sizeof(v);
+            return true;
+        };
+        std::function<bool(uint32_t, int)> skip_v = [&](uint32_t vt, int depth) -> bool {
+            if (depth > 8) return false;
+            if (vt == 0 || vt == 1 || vt == 7) { if (rem() < 1) return false; off += 1; return true; }
+            if (vt == 2 || vt == 3) { if (rem() < 2) return false; off += 2; return true; }
+            if (vt == 4 || vt == 5 || vt == 6) { if (rem() < 4) return false; off += 4; return true; }
+            if (vt == 10 || vt == 11 || vt == 12) { if (rem() < 8) return false; off += 8; return true; }
+            if (vt == 8) { uint64_t sl = 0; if (!rpod(sl) || sl > rem()) return false; off += static_cast<std::size_t>(sl); return true; }
+            if (vt == 9) {
+                uint32_t et = 0; uint64_t cnt = 0;
+                if (!rpod(et) || !rpod(cnt) || cnt > 2000000ULL) return false;
+                auto scalar_sz = [](uint32_t t) -> std::size_t {
+                    if (t == 0 || t == 1 || t == 7) return 1;
+                    if (t == 2 || t == 3) return 2;
+                    if (t == 4 || t == 5 || t == 6) return 4;
+                    if (t == 10 || t == 11 || t == 12) return 8;
+                    return 0;
+                };
+                const std::size_t esz = scalar_sz(et);
+                if (esz > 0) {
+                    if (cnt > rem() / esz) return false;
+                    off += static_cast<std::size_t>(cnt) * esz;
+                    return true;
+                }
+                for (uint64_t j = 0; j < cnt; ++j) if (!skip_v(et, depth + 1)) return false;
+                return true;
+            }
+            return false;
+        };
+        if (rem() < 24 || std::memcmp(buf, "GGUF", 4) != 0) { cleanup(); return ""; }
+        off = 4;
+        uint32_t ver = 0; uint64_t n_tensors = 0, n_kv = 0;
+        if (!rpod(ver) || !rpod(n_tensors) || !rpod(n_kv) || ver < 2 || ver > 3) { cleanup(); return ""; }
+        const uint64_t lim = std::min<uint64_t>(n_kv, 4096ULL);
+        for (uint64_t i = 0; i < lim; ++i) {
+            uint64_t klen = 0;
+            if (!rpod(klen) || klen > 4096 || klen > rem()) break;
+            std::string k(reinterpret_cast<const char *>(buf + off), static_cast<std::size_t>(klen));
+            off += static_cast<std::size_t>(klen);
+            uint32_t vt = 0;
+            if (!rpod(vt)) break;
+            if (k == "general.architecture" && vt == 8) {
+                uint64_t vlen = 0;
+                if (rpod(vlen) && vlen <= 256 && vlen <= rem()) {
+                    found.assign(reinterpret_cast<const char *>(buf + off), static_cast<std::size_t>(vlen));
+                }
+                break;
+            }
+            if (!skip_v(vt, 0)) break;
+        }
+        cleanup();
+        return found;
     }
 
     void open(const std::string &path) {
@@ -260,6 +345,34 @@ private:
                 else { int32_t v = 0; rpod(v); dst[static_cast<std::size_t>(i)] = v; }
             }
         };
+        auto read_bool_arr = [&](std::vector<uint8_t> &dst, const char *field) {
+            uint32_t et = 0; uint64_t cnt = 0; rpod(et); rpod(cnt);
+            if (et != 7) {
+                throw std::runtime_error(std::string("GGUF bool array type mismatch in ") + field);
+            }
+            if (cnt > MAX_ARRAY_CNT || cnt > remaining()) {
+                throw std::runtime_error(std::string("GGUF bool array count exceeds bounds in ") + field);
+            }
+            dst.resize(static_cast<std::size_t>(cnt));
+            for (uint64_t i = 0; i < cnt; ++i) {
+                uint8_t v = 0; rpod(v);
+                dst[static_cast<std::size_t>(i)] = (v != 0) ? 1U : 0U;
+            }
+        };
+        auto read_f32_arr = [&](std::vector<float> &dst, const char *field) {
+            uint32_t et = 0; uint64_t cnt = 0; rpod(et); rpod(cnt);
+            if (et != 6) {
+                throw std::runtime_error(std::string("GGUF f32 array type mismatch in ") + field);
+            }
+            if (cnt > MAX_ARRAY_CNT || cnt > remaining() / 4ULL) {
+                throw std::runtime_error(std::string("GGUF f32 array count exceeds bounds in ") + field);
+            }
+            dst.resize(static_cast<std::size_t>(cnt));
+            for (uint64_t i = 0; i < cnt; ++i) {
+                float v = 0.0f; rpod(v);
+                dst[static_cast<std::size_t>(i)] = v;
+            }
+        };
 
         if (remaining() < 24 || std::memcmp(mapped, "GGUF", 4) != 0) {
             throw std::runtime_error("Bad GGUF magic (not a GGUF file): " + path);
@@ -286,25 +399,32 @@ private:
                 alignment = a;
             }
             else if (k == "tokenizer.ggml.model" && vt == 8) { tok_model = rstr(256); }
-            else if (k == "nemotron_h_moe.block_count" && vt == 4) { hp.n_layers = read_u32_as_int("block_count"); }
-            else if (k == "nemotron_h_moe.embedding_length" && vt == 4) { hp.d_model = read_u32_as_int("embedding_length"); }
-            else if (k == "nemotron_h_moe.vocab_size" && vt == 4) { hp.vocab_size = read_u32_as_int("vocab_size"); }
-            else if (k == "nemotron_h_moe.attention.head_count" && vt == 4) { hp.n_head = read_u32_as_int("head_count"); }
-            else if (k == "nemotron_h_moe.attention.key_length" && vt == 4) { hp.head_dim = read_u32_as_int("key_length"); }
+            else if ((k == "nemotron_h_moe.block_count" || k == "maple.block_count") && vt == 4) { hp.n_layers = read_u32_as_int("block_count"); }
+            else if ((k == "nemotron_h_moe.embedding_length" || k == "maple.embedding_length") && vt == 4) { hp.d_model = read_u32_as_int("embedding_length"); }
+            else if ((k == "nemotron_h_moe.vocab_size" || k == "maple.vocab_size") && vt == 4) { hp.vocab_size = read_u32_as_int("vocab_size"); }
+            else if ((k == "nemotron_h_moe.attention.head_count" || k == "maple.attention.head_count") && vt == 4) { hp.n_head = read_u32_as_int("head_count"); }
+            else if (k == "maple.attention.head_count_kv" && vt == 4) { hp.n_head_kv = read_u32_as_int("head_count_kv"); }
+            else if ((k == "nemotron_h_moe.attention.key_length" || k == "maple.attention.key_length") && vt == 4) { hp.head_dim = read_u32_as_int("key_length"); }
             else if (k == "nemotron_h_moe.attention.head_count_kv" && vt == 9) { read_i32_arr(hp.n_head_kv_arr, "head_count_kv"); }
             else if (k == "nemotron_h_moe.feed_forward_length" && vt == 9) { read_i32_arr(hp.ff_len_arr, "feed_forward_length"); }
-            else if (k == "nemotron_h_moe.attention.layer_norm_rms_epsilon" && vt == 6) { rpod(hp.rms_eps); }
+            else if ((k == "nemotron_h_moe.attention.layer_norm_rms_epsilon" || k == "maple.attention.layer_norm_rms_epsilon") && vt == 6) { rpod(hp.rms_eps); }
+            else if (k == "maple.attention.sliding_window" && vt == 4) { hp.sliding_window = read_u32_as_int("sliding_window"); }
+            else if (k == "maple.attention.sliding_window_pattern" && vt == 9) { read_bool_arr(hp.sliding_window_pattern, "sliding_window_pattern"); }
+            else if (k == "maple.rope.freq_base" && vt == 6) { rpod(hp.rope_freq_base); }
+            else if (k == "maple.rope.dimension_count" && vt == 4) { hp.rope_dim = read_u32_as_int("rope.dimension_count"); }
+            else if (k == "maple.swiglu_clamp_exp" && vt == 9) { read_f32_arr(hp.swiglu_clamp_exp, "swiglu_clamp_exp"); }
             else if (k == "nemotron_h_moe.ssm.conv_kernel" && vt == 4) { hp.ssm_d_conv = read_u32_as_int("ssm.conv_kernel"); }
             else if (k == "nemotron_h_moe.ssm.inner_size" && vt == 4) { hp.ssm_d_inner = read_u32_as_int("ssm.inner_size"); }
             else if (k == "nemotron_h_moe.ssm.state_size" && vt == 4) { hp.ssm_d_state = read_u32_as_int("ssm.state_size"); }
             else if (k == "nemotron_h_moe.ssm.group_count" && vt == 4) { hp.ssm_n_group = read_u32_as_int("ssm.group_count"); }
             else if (k == "nemotron_h_moe.ssm.time_step_rank" && vt == 4) { hp.ssm_n_head = read_u32_as_int("ssm.time_step_rank"); }
-            else if (k == "nemotron_h_moe.expert_count" && vt == 4) { hp.n_experts = read_u32_as_int("expert_count"); }
-            else if (k == "nemotron_h_moe.expert_used_count" && vt == 4) { hp.n_experts_used = read_u32_as_int("expert_used_count"); }
-            else if (k == "nemotron_h_moe.expert_feed_forward_length" && vt == 4) { hp.ffn_exp = read_u32_as_int("expert_feed_forward_length"); }
+            else if ((k == "nemotron_h_moe.expert_count" || k == "maple.expert_count") && vt == 4) { hp.n_experts = read_u32_as_int("expert_count"); }
+            else if ((k == "nemotron_h_moe.expert_used_count" || k == "maple.expert_used_count") && vt == 4) { hp.n_experts_used = read_u32_as_int("expert_used_count"); }
+            else if ((k == "nemotron_h_moe.expert_feed_forward_length" || k == "maple.expert_feed_forward_length") && vt == 4) { hp.ffn_exp = read_u32_as_int("expert_feed_forward_length"); }
             else if (k == "nemotron_h_moe.expert_shared_feed_forward_length" && vt == 4) { hp.ffn_shexp = read_u32_as_int("expert_shared_feed_forward_length"); }
-            else if (k == "nemotron_h_moe.expert_weights_scale" && vt == 6) { rpod(hp.expert_weights_scale); }
-            else if (k == "nemotron_h_moe.expert_weights_norm" && (vt == 4 || vt == 7)) {
+            else if ((k == "nemotron_h_moe.expert_weights_scale" || k == "maple.expert_weights_scale") && vt == 6) { rpod(hp.expert_weights_scale); }
+            else if (k == "maple.expert_gating_func" && vt == 4) { hp.expert_gating_func = read_u32_as_int("expert_gating_func"); }
+            else if ((k == "nemotron_h_moe.expert_weights_norm" || k == "maple.expert_weights_norm") && (vt == 4 || vt == 7)) {
                 if (vt == 4) { uint32_t v; rpod(v); hp.expert_weights_norm = (v != 0); }
                 else { uint8_t v; rpod(v); hp.expert_weights_norm = (v != 0); }
             }
