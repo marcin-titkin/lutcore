@@ -85,6 +85,133 @@ static inline void rms_norm_avx2(const float *x, const float *w, float *y, int n
     for (int i = n8; i < n; ++i) y[i] = x[i] * inv * w[i];
 }
 
+// Grouped-KV Split-K FlashAttention: reads K/V cache 1x per KV head (instead of gqa_ratio x),
+// cutting GQA DDR4 bandwidth by 16x on Nemotron-30B-A3B (32 Q heads / 2 KV heads) at long context.
+// Must be invoked inside an active `#pragma omp parallel` region.
+inline void gqa_grouped_flash_in_parallel(
+    const float *q_buf, const float *kc, const float *vc, float *attn_out,
+    int n_head, int n_kv, int head_dim, int n_att, float scale,
+    std::vector<std::vector<float>> &thr_o,
+    std::vector<std::vector<float>> &thr_m,
+    std::vector<std::vector<float>> &thr_l) {
+    const int kv_dim = n_kv * head_dim;
+    const int gqa_ratio = n_head / n_kv;
+    const int tid = omp_get_thread_num();
+    const int active_t = std::min(omp_get_num_threads(), static_cast<int>(thr_o.size()));
+    const int n_splits = std::min(active_t, std::max(1, n_att / 32));
+
+    if (tid < n_splits) {
+        const int t0 = (tid * n_att) / n_splits;
+        const int t1 = ((tid + 1) * n_att) / n_splits;
+        float *o_base = thr_o[static_cast<std::size_t>(tid)].data();
+        float *m_base = thr_m[static_cast<std::size_t>(tid)].data();
+        float *l_base = thr_l[static_cast<std::size_t>(tid)].data();
+        std::memset(o_base, 0, static_cast<std::size_t>(n_head) * head_dim * sizeof(float));
+        for (int h = 0; h < n_head; ++h) {
+            m_base[h] = -1e30f;
+            l_base[h] = 0.0f;
+        }
+
+        constexpr int T_TILE = 64;
+        constexpr int Q_TILE = 16;
+        float sc_tile[Q_TILE][T_TILE];
+
+        for (int hkv = 0; hkv < n_kv; ++hkv) {
+            for (int q0 = 0; q0 < gqa_ratio; q0 += Q_TILE) {
+                const int q_cnt = std::min(Q_TILE, gqa_ratio - q0);
+                const int h_start = hkv * gqa_ratio + q0;
+                for (int tb = t0; tb < t1; tb += T_TILE) {
+                    const int b_len = std::min(T_TILE, t1 - tb);
+                    for (int i = 0; i < b_len; ++i) {
+                        const float *kt = kc + static_cast<std::size_t>(tb + i) * kv_dim + hkv * head_dim;
+                        for (int q = 0; q < q_cnt; ++q) {
+                            const float *qh = q_buf + static_cast<std::size_t>(h_start + q) * head_dim;
+                            __m256 vd0 = _mm256_setzero_ps();
+                            __m256 vd1 = _mm256_setzero_ps();
+                            int d = 0;
+                            for (; d + 16 <= head_dim; d += 16) {
+                                vd0 = _mm256_fmadd_ps(_mm256_loadu_ps(qh + d),     _mm256_loadu_ps(kt + d),     vd0);
+                                vd1 = _mm256_fmadd_ps(_mm256_loadu_ps(qh + d + 8), _mm256_loadu_ps(kt + d + 8), vd1);
+                            }
+                            for (; d < head_dim; d += 8) {
+                                vd0 = _mm256_fmadd_ps(_mm256_loadu_ps(qh + d), _mm256_loadu_ps(kt + d), vd0);
+                            }
+                            sc_tile[q][i] = hsum256_ps(_mm256_add_ps(vd0, vd1)) * scale;
+                        }
+                    }
+
+                    for (int q = 0; q < q_cnt; ++q) {
+                        const int hq = h_start + q;
+                        float m_blk = sc_tile[q][0];
+                        for (int i = 1; i < b_len; ++i) {
+                            if (sc_tile[q][i] > m_blk) m_blk = sc_tile[q][i];
+                        }
+                        const float m_old = m_base[hq];
+                        const float m_new = (tb > t0) ? std::max(m_old, m_blk) : m_blk;
+                        if (tb > t0) {
+                            const float alpha = std::exp(m_old - m_new);
+                            l_base[hq] *= alpha;
+                            if (alpha != 1.0f) {
+                                const __m256 va = _mm256_set1_ps(alpha);
+                                float *oq = o_base + static_cast<std::size_t>(hq) * head_dim;
+                                for (int d = 0; d < head_dim; d += 8) {
+                                    _mm256_storeu_ps(oq + d, _mm256_mul_ps(_mm256_loadu_ps(oq + d), va));
+                                }
+                            }
+                        }
+                        float l_add = 0.0f;
+                        for (int i = 0; i < b_len; ++i) {
+                            const float p = std::exp(sc_tile[q][i] - m_new);
+                            sc_tile[q][i] = p;
+                            l_add += p;
+                        }
+                        m_base[hq] = m_new;
+                        l_base[hq] += l_add;
+                    }
+
+                    for (int i = 0; i < b_len; ++i) {
+                        const float *vt = vc + static_cast<std::size_t>(tb + i) * kv_dim + hkv * head_dim;
+                        for (int q = 0; q < q_cnt; ++q) {
+                            const __m256 vp = _mm256_set1_ps(sc_tile[q][i]);
+                            float *oq = o_base + static_cast<std::size_t>(h_start + q) * head_dim;
+                            for (int d = 0; d < head_dim; d += 8) {
+                                _mm256_storeu_ps(oq + d, _mm256_fmadd_ps(vp, _mm256_loadu_ps(vt + d), _mm256_loadu_ps(oq + d)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #pragma omp barrier
+
+    #pragma omp for schedule(static)
+    for (int hq = 0; hq < n_head; ++hq) {
+        float *oh = attn_out + static_cast<std::size_t>(hq) * head_dim;
+        float m_max = thr_m[0][static_cast<std::size_t>(hq)];
+        for (int s = 1; s < n_splits; ++s) {
+            const float ms = thr_m[static_cast<std::size_t>(s)][static_cast<std::size_t>(hq)];
+            if (ms > m_max) m_max = ms;
+        }
+        float l_tot = 0.0f;
+        std::memset(oh, 0, static_cast<std::size_t>(head_dim) * sizeof(float));
+        for (int s = 0; s < n_splits; ++s) {
+            const float w = std::exp(thr_m[static_cast<std::size_t>(s)][static_cast<std::size_t>(hq)] - m_max);
+            l_tot += w * thr_l[static_cast<std::size_t>(s)][static_cast<std::size_t>(hq)];
+            const __m256 vw = _mm256_set1_ps(w);
+            const float *os = thr_o[static_cast<std::size_t>(s)].data() + static_cast<std::size_t>(hq) * head_dim;
+            for (int d = 0; d < head_dim; d += 8) {
+                _mm256_storeu_ps(oh + d, _mm256_fmadd_ps(vw, _mm256_loadu_ps(os + d), _mm256_loadu_ps(oh + d)));
+            }
+        }
+        const float inv = (l_tot > 0.0f) ? (1.0f / l_tot) : 0.0f;
+        const __m256 vinv = _mm256_set1_ps(inv);
+        for (int d = 0; d < head_dim; d += 8) {
+            _mm256_storeu_ps(oh + d, _mm256_mul_ps(_mm256_loadu_ps(oh + d), vinv));
+        }
+    }
+}
+
 class NemotronRuntime {
 public:
     GgufFile gguf;
@@ -115,16 +242,30 @@ public:
     VecLutAct act_dmodel, act_dinner;
     std::vector<VecLutAct> moe_act; // 8 equal 1856-dim jobs (2 shared halves + 6 routed)
     std::vector<std::vector<float>> moe_mid;
+    std::vector<float> moe_exp_out;
+    std::vector<ActQ8_0> moe_xq_r;
+    std::vector<float> moe_probs;
+    std::vector<std::pair<float, int>> moe_rank_arr;
+    std::vector<int> moe_top_e;
+    std::vector<float> moe_top_w;
     std::vector<std::vector<float>> thr_mid;
     std::vector<std::vector<float>> thr_gqa_sc;
+    std::vector<std::vector<float>> thr_gqa_o, thr_gqa_m, thr_gqa_l;
 
     void load(const std::string &model_path, bool veclut, bool sieve, int threads, int seq_len = 2048,
-              const std::function<void(int, int)> &progress_cb = nullptr) {
+              const std::function<void(int, int)> &progress_cb = nullptr,
+              const std::string &cache_path = "", bool auto_save_cache = false) {
+        (void)cache_path; (void)auto_save_cache;
         use_veclut = veclut;
         use_sieve = sieve;
         num_threads = std::max(1, threads);
         max_seq = seq_len;
         lm_sieve.ready = false;
+        layers.clear();
+        conv_state.clear();
+        ssm_state.clear();
+        k_cache.clear();
+        v_cache.clear();
 
         if (max_seq <= 0 || max_seq > 65536) {
             throw std::invalid_argument("Unsupported max_seq: " + std::to_string(max_seq));
@@ -370,6 +511,9 @@ public:
         const int max_t = std::max(num_threads, 4);
         thr_mid.assign(static_cast<std::size_t>(max_t), std::vector<float>(static_cast<std::size_t>(std::max(hp.ffn_shexp, hp.ffn_exp)), 0.0f));
         thr_gqa_sc.assign(static_cast<std::size_t>(max_t), std::vector<float>(static_cast<std::size_t>(max_seq), 0.0f));
+        thr_gqa_o.assign(static_cast<std::size_t>(max_t), std::vector<float>(static_cast<std::size_t>(q_dim), 0.0f));
+        thr_gqa_m.assign(static_cast<std::size_t>(max_t), std::vector<float>(static_cast<std::size_t>(hp.n_head), 0.0f));
+        thr_gqa_l.assign(static_cast<std::size_t>(max_t), std::vector<float>(static_cast<std::size_t>(hp.n_head), 0.0f));
         act_dmodel.lut.resize((hp.d_model / 64) * 512ULL); act_dmodel.x_sc.resize(hp.d_model / 64);
         const int act_dinner_groups = std::max(hp.ssm_d_inner, q_dim) / 64;
         act_dinner.lut.resize(static_cast<std::size_t>(act_dinner_groups) * 512ULL);
@@ -382,6 +526,12 @@ public:
             moe_act[j].lut.resize((hp.ffn_exp / 64) * 512ULL);
             moe_act[j].x_sc.resize(hp.ffn_exp / 64);
         }
+        moe_xq_r.resize(static_cast<std::size_t>(hp.d_model / 32));
+        moe_probs.resize(static_cast<std::size_t>(hp.n_experts));
+        moe_rank_arr.resize(static_cast<std::size_t>(hp.n_experts));
+        moe_top_e.resize(8);
+        moe_top_w.resize(8);
+        moe_exp_out.resize(8ULL * static_cast<std::size_t>(hp.d_model));
 
         std::fprintf(stderr, "[INIT] Loaded Ternary-Nemotron-30B-A3B (%dM/%dA/%dE) in %.2f s | mode=%s | sieve=%s | packed=%.2f GB\n",
                      m_cnt, a_cnt, hp.n_layers - m_cnt - a_cnt, (now_ms() - t0) / 1000.0,
@@ -616,33 +766,9 @@ public:
                                                    act_dmodel, ng_d, vc + static_cast<std::size_t>(pos) * kv_dim + t * 32);
                         }
                         // Implicit barrier above guarantees q_buf, kc[pos], and vc[pos] are ready before attention
-                        #pragma omp for schedule(static)
-                        for (int hq = 0; hq < hp.n_head; ++hq) {
-                            const int tid = omp_get_thread_num();
-                            const int hkv = hq / (hp.n_head / 2);
-                            const float *qh = q_buf.data() + hq * hp.head_dim;
-                            float *oh = attn_out.data() + hq * hp.head_dim;
-                            float *sc = thr_gqa_sc[static_cast<std::size_t>(tid)].data();
-                            float mx = -1e30f;
-                            for (int t = 0; t < n_att; ++t) {
-                                const float *kt = kc + static_cast<std::size_t>(t) * kv_dim + hkv * hp.head_dim;
-                                __m256 vd = _mm256_setzero_ps();
-                                for (int d = 0; d < hp.head_dim; d += 8) vd = _mm256_fmadd_ps(_mm256_loadu_ps(qh + d), _mm256_loadu_ps(kt + d), vd);
-                                sc[t] = hsum256_ps(vd) * scale;
-                                if (sc[t] > mx) mx = sc[t];
-                            }
-                            float se = 0.0f;
-                            for (int t = 0; t < n_att; ++t) { sc[t] = std::exp(sc[t] - mx); se += sc[t]; }
-                            const float inv = 1.0f / se;
-                            std::memset(oh, 0, hp.head_dim * sizeof(float));
-                            for (int t = 0; t < n_att; ++t) {
-                                const __m256 vp = _mm256_set1_ps(sc[t] * inv);
-                                const float *vt = vc + static_cast<std::size_t>(t) * kv_dim + hkv * hp.head_dim;
-                                for (int d = 0; d < hp.head_dim; d += 8) {
-                                    _mm256_storeu_ps(oh + d, _mm256_fmadd_ps(vp, _mm256_loadu_ps(vt + d), _mm256_loadu_ps(oh + d)));
-                                }
-                            }
-                        }
+                        gqa_grouped_flash_in_parallel(q_buf.data(), kc, vc, attn_out.data(),
+                                                      hp.n_head, 2, hp.head_dim, n_att, scale,
+                                                      thr_gqa_o, thr_gqa_m, thr_gqa_l);
                         #pragma omp for schedule(static)
                         for (int g = 0; g < ng_q; ++g) prepare_veclut_act_range(attn_out.data(), g, g + 1, act_dinner);
                         #pragma omp for schedule(static)
@@ -695,13 +821,14 @@ public:
 
             } else { // MOE (Opt #4: Tile-Balanced 1-Team MoE -> 0.0% imbalance on 3T and 4T!)
                 const double te0 = now_ms();
-                alignas(64) ActQ8_0 xq_r[2688 / 32];
+                ActQ8_0 *xq_r = moe_xq_r.data();
                 quantize_f32_to_q8_0(x_norm.data(), xq_r, D);
                 const int nb_r = D / 32;
-                float probs[128];
-                std::pair<float, int> rank_arr[128];
+                float *probs = moe_probs.data();
+                std::pair<float, int> *rank_arr = moe_rank_arr.data();
                 const int K_USED = hp.n_experts_used; // 6
-                int top_e[8]; float top_w[8];
+                int *top_e = moe_top_e.data();
+                float *top_w = moe_top_w.data();
                 const int n_jobs = 2 + K_USED;        // 8 equal 1856-dim jobs
 
                 if (use_veclut) {
@@ -792,7 +919,8 @@ public:
                         }
                     }
                 } else {
-                    alignas(64) float exp_out[8][2688];
+                    float *exp_out = moe_exp_out.data();
+                    const std::size_t d_sz = static_cast<std::size_t>(D);
                     #pragma omp parallel num_threads(num_threads) if (num_threads > 1)
                     {
                         const int tid = omp_get_thread_num();
@@ -817,19 +945,19 @@ public:
                             if (ji == 0) {
                                 gemv_q2_0_f32_exact(L.sh_up_raw, x_norm.data(), mid, hp.ffn_shexp, D, 1);
                                 for (int i = 0; i < hp.ffn_shexp; ++i) { const float v = std::max(0.0f, mid[i]); mid[i] = v * v; }
-                                gemv_q2_0_f32_exact(L.sh_dn_raw, mid, exp_out[0], D, hp.ffn_shexp, 1);
-                                std::memset(exp_out[1], 0, D * sizeof(float));
+                                gemv_q2_0_f32_exact(L.sh_dn_raw, mid, exp_out, D, hp.ffn_shexp, 1);
+                                std::memset(exp_out + d_sz, 0, d_sz * sizeof(float));
                             } else if (ji >= 2) {
                                 const int eid = top_e[ji - 2];
                                 gemv_q2_0_f32_exact(L.exps_up_raw + static_cast<std::size_t>(eid) * L.exp_up_stride, x_norm.data(), mid, hp.ffn_exp, D, 1);
                                 for (int i = 0; i < hp.ffn_exp; ++i) { const float v = std::max(0.0f, mid[i]); mid[i] = v * v; }
-                                gemv_q2_0_f32_exact(L.exps_dn_raw + static_cast<std::size_t>(eid) * L.exp_dn_stride, mid, exp_out[ji], D, hp.ffn_exp, 1);
+                                gemv_q2_0_f32_exact(L.exps_dn_raw + static_cast<std::size_t>(eid) * L.exp_dn_stride, mid, exp_out + static_cast<std::size_t>(ji) * d_sz, D, hp.ffn_exp, 1);
                             }
                         }
                     }
                     for (int i = 0; i < D; ++i) {
-                        float acc = exp_out[0][i] + exp_out[1][i];
-                        for (int k = 0; k < K_USED; ++k) acc += top_w[k] * exp_out[k + 2][i];
+                        float acc = exp_out[i] + exp_out[d_sz + static_cast<std::size_t>(i)];
+                        for (int k = 0; k < K_USED; ++k) acc += top_w[k] * exp_out[static_cast<std::size_t>(k + 2) * d_sz + static_cast<std::size_t>(i)];
                         h_cur[i] += acc;
                     }
                 }

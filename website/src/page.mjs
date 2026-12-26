@@ -11,11 +11,12 @@ export function render(t, { base, css, js, siteUrl, path, otherPath, otherHref }
   const chips = (name, opts, checked) => Object.entries(opts).map(([v, l]) =>
     `<label class="chip"><input type="radio" name="${name}" value="${v}"${v === checked ? ' checked' : ''}><span>${l}</span></label>`).join('');
 
+  const maxAvg = Math.max(1, ...BENCH.map((b) => b.avgMax ?? b.avg));
   const benchRow = (b) => {
     const cond = [t.results.mode[b.mode], b.threads && t.results.threads[b.threads]].filter(Boolean).join(', ');
     return `<tr class="${b.engine === 'lutcore' ? 'is-lut' : ''}">
 <th scope="row"><b>${b.engine}</b><span>${cond}</span></th>
-<td class="avg"><span class="bar" style="--f:${(b.avg / 18).toFixed(3)}"></span><b>${range(b.avgMax ? [b.avg, b.avgMax] : [b.avg], 2)}</b></td>
+<td class="avg"><span class="bar" style="--f:${Math.min(1, b.avg / maxAvg).toFixed(3)}"></span><b>${range(b.avgMax ? [b.avg, b.avgMax] : [b.avg], 2)}</b></td>
 <td data-l="${t.results.cols.p50}">${range(b.p50, 2) ?? none}</td>
 <td data-l="${t.results.cols.best}">${b.best ? nf(b.best) : none}</td>
 <td data-l="${t.results.cols.temp}">${b.temp ? `${Math.min(...b.temp)}–${Math.max(...b.temp)}°C` : none}</td>
@@ -193,18 +194,18 @@ ${t.faq.groups.map((g) => `<section class="qgroup"><h3>${g.h}</h3>${g.items.map(
 `;
 }
 
-export function renderNotFound(t, css) {
+export function renderNotFound(t, pl, css) {
   return `<!doctype html>
 <html lang="${t.lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${t.notFound.title} | lutcore</title>
+<title>${t.notFound.title} | ${pl.notFound.title} | lutcore</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>${css.replaceAll('@base/', '/')}</style>
 </head>
-<body class="lost"><main class="wrap"><h1>${t.notFound.title}</h1><p>${t.notFound.p}</p><a class="btn" href="/">${t.notFound.a}</a></main></body>
+<body class="lost"><main class="wrap"><h1>${t.notFound.title}</h1><p>${t.notFound.p}</p><p><a class="btn" href="/">${t.notFound.a}</a> <a class="btn ghost" href="/pl/">PL: ${pl.notFound.a}</a></p><hr style="margin:1.5rem 0;border:0;border-top:1px solid rgba(255,255,255,.15)"><section lang="pl"><h2>${pl.notFound.title}</h2><p>${pl.notFound.p}</p></section></main></body>
 </html>
 `;
 }

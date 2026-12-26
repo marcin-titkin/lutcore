@@ -11,8 +11,9 @@ const read = (p) => readFileSync(at(p), 'utf8');
 const css = read('src/style.css').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n\s*/g, '');
 const js = read('src/app.js').replace(/^\s*\/\*.*\*\/\s*$/gm, '').replace(/^\s+/gm, '');
 // Polish typography: keep one- and two-letter words off line ends.
+const NO_GLUE = new Set(['k', 'stop', 'code', 'title', 'description', 'ogAlt', 'url', 'locale', 'lang']);
 const glue = (v, key) => typeof v === 'string'
-  ? (['k', 'stop', 'code'].includes(key) ? v : v.replace(/(?<=^|[\s(>])(i|w|z|o|u|a|na|do|po|od|za|ze|we)\s/gi, '$1\u00a0'))
+  ? (NO_GLUE.has(key) ? v : v.replace(/(?<=^|[\s(>])(i|w|z|o|u|a|na|do|po|od|za|ze|we)\s/gi, '$1\u00a0'))
   : Array.isArray(v) ? v.map((x) => glue(x, key))
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, glue(x, k)])) : v;
 const { SITE_URL, VERCEL_PROJECT_PRODUCTION_URL: vercelHost } = process.env;
@@ -31,7 +32,7 @@ for (const [t, o] of [
   console.log(`${o.file}: ${(html.length / 1024).toFixed(1)} KB, gzip ${(gzipSync(html).length / 1024).toFixed(1)} KB`);
 }
 
-writeFileSync(at('dist/404.html'), renderNotFound(en, css));
+writeFileSync(at('dist/404.html'), renderNotFound(en, pl, css));
 writeFileSync(at('dist/robots.txt'), `User-agent: *\nAllow: /\n${siteUrl ? `\nSitemap: ${siteUrl}sitemap.xml\n` : ''}`);
 if (siteUrl) {
   const alternates = [['en', ''], ['pl', 'pl/'], ['x-default', '']]

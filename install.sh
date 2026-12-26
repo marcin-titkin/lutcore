@@ -66,6 +66,10 @@ if ! command -v g++ >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
   echo "        On Arch:                             sudo pacman -S base-devel"
   exit 1
 fi
+if ! command -v pdftotext >/dev/null 2>&1; then
+  echo "[INFO] Optional 'pdftotext' not found (needed only for PDF RAG in 'lutcore --serve')."
+  echo "       Install poppler-utils to enable PDF attachment extraction."
+fi
 
 # 4. Build and verify model-free tests
 echo "[1/3] Compiling lutcore and running unit tests..."
@@ -178,4 +182,5 @@ if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
 fi
 echo "Start chatting anytime with:"
 echo "  lutcore --chat"
+echo "  lutcore --serve   # offline Web UI (PL/EN, BM25 RAG) + OpenAI-compatible API"
 echo ""

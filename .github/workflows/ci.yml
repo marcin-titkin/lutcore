@@ -29,6 +29,16 @@ jobs:
       - name: Run ASan + UBSan unit & runtime integration tests
         run: make test-asan
 
+      - name: Run Web UI JS regression tests
+        run: make test-js
+
+      - name: Verify static website build (EN + PL + 404)
+        run: |
+          node website/build.mjs
+          test -s website/dist/index.html
+          test -s website/dist/pl/index.html
+          test -s website/dist/404.html
+
       - name: Build release lutcore and enforce ISA check
         run: make clean lutcore && make check-isa
 

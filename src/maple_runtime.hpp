@@ -7,6 +7,7 @@
 //               TQ2_0 ternary weights (2.000 bpw per-row Vec-LUT), F16 embd, Q4_K lm_head + 1-Bit Sieve.
 
 #include "kernel_tq2_q4k.hpp"
+#include "lutp_cache.hpp"
 #include "nemotron_runtime.hpp"
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,8 @@ inline void f32_to_f16_vec(const float *src, uint16_t *dst, int n) noexcept {
 
 // Fast inline exp(x) for x <= 0 (range-reduced degree-4 polynomial, max rel err < 1e-6).
 inline float fast_exp_neg(float x) noexcept {
-    if (x < -87.3f) return 0.0f;
+    if (std::isnan(x) || x < -87.3f) return 0.0f;
+    if (x >= 0.0f) return (x == 0.0f) ? 1.0f : std::exp(x);
     constexpr float LOG2E = 1.4426950408889634f;
     constexpr float LN2   = 0.6931471805599453f;
     const float fx = x * LOG2E;
@@ -92,6 +94,10 @@ struct MapleLayer {
 class MapleRuntime {
 public:
     GgufFile gguf;
+    LutpFile lutp;
+    uint64_t gguf_src_size = 0;
+    uint64_t gguf_src_fp = 0;
+    bool loaded_from_lutp = false;
     std::vector<MapleLayer> layers;
     std::vector<uint16_t> token_embd_ram; // [vocab_size * d_model] F16 in RAM
     std::vector<uint8_t>  output_q4k_ram; // [vocab_size * (d_model/256) * 144] Q4_K in RAM
@@ -116,18 +122,332 @@ public:
     VecLutAct act_d;
     std::vector<VecLutAct> act_exp; // [n_experts_used] for K=ffn_exp
     std::vector<ActQ8_0> xq_r;
+    // Persistent FlashDecoding scratch buffers (avoids ~131 KB stack frames in step_token)
+    std::vector<float> fd_m_buf, fd_l_buf, fd_o_buf, sc_blk_buf;
+
+    void save_lutp(const std::string &cache_path) const {
+        if (!use_veclut || layers.empty() || gguf_src_size == 0) {
+            throw std::runtime_error("MapleRuntime::save_lutp: runtime must be loaded in Vec-LUT mode");
+        }
+        const auto &hp = gguf.hp;
+        const int n_exp = hp.n_experts;
+        const std::size_t n_flags = 4ULL + 3ULL * static_cast<std::size_t>(n_exp);
+
+        LutpHeader hdr{};
+        hdr.arch_id = LUTP_ARCH_MAPLE;
+        hdr.gguf_size = gguf_src_size;
+        hdr.gguf_fingerprint = gguf_src_fp;
+        hdr.n_layers = static_cast<uint32_t>(hp.n_layers);
+        hdr.d_model = static_cast<uint32_t>(hp.d_model);
+        hdr.vocab_size = static_cast<uint32_t>(hp.vocab_size);
+        hdr.n_head = static_cast<uint32_t>(hp.n_head);
+        hdr.n_head_kv = static_cast<uint32_t>(hp.n_head_kv);
+        hdr.head_dim = static_cast<uint32_t>(hp.head_dim);
+        hdr.ffn_exp = static_cast<uint32_t>(hp.ffn_exp);
+        hdr.n_experts = static_cast<uint32_t>(hp.n_experts);
+        hdr.n_experts_used = static_cast<uint32_t>(hp.n_experts_used);
+        hdr.rope_dim = static_cast<uint32_t>(hp.rope_dim);
+        hdr.flags = lm_sieve.ready ? LUTP_FLAG_HAS_SIEVE : 0u;
+
+        std::vector<LutpWriteBlob> items;
+        items.reserve(5ULL + 2ULL * layers.size());
+        items.push_back({LutpBlobKind::TOKEN_EMBD_F16, 0, token_embd_ram.data(),
+                         token_embd_ram.size() * sizeof(uint16_t), 64ULL});
+        items.push_back({LutpBlobKind::OUTPUT_NORM_F32, 0, output_norm.data(),
+                         output_norm.size() * sizeof(float), 64ULL});
+        items.push_back({LutpBlobKind::OUTPUT_Q4K, 0, output_q4k_ram.data(),
+                         output_q4k_ram.size(), 64ULL});
+        if (lm_sieve.ready) {
+            items.push_back({LutpBlobKind::SIEVE_BITS, 0, lm_sieve.bits.data(),
+                             lm_sieve.bits.size() * sizeof(uint64_t), 64ULL});
+            items.push_back({LutpBlobKind::SIEVE_NORMS, 0, lm_sieve.norms.data(),
+                             lm_sieve.norms.size() * sizeof(float), 64ULL});
+        }
+
+        std::vector<std::vector<uint8_t>> layer_metas(layers.size());
+        for (std::size_t l = 0; l < layers.size(); ++l) {
+            const auto &L = layers[l];
+            const std::size_t an_b = L.attn_norm.size() * sizeof(float);
+            const std::size_t qn_b = L.attn_q_norm.size() * sizeof(float);
+            const std::size_t kn_b = L.attn_k_norm.size() * sizeof(float);
+            const std::size_t fn_b = L.ffn_norm.size() * sizeof(float);
+            const std::size_t rt_b = L.router_q8.size() * sizeof(BlockQ8_0);
+            auto &meta = layer_metas[l];
+            meta.resize(an_b + qn_b + kn_b + fn_b + rt_b + n_flags);
+            std::size_t off = 0;
+            auto put = [&](const void *src, std::size_t n) {
+                if (n > 0) std::memcpy(meta.data() + off, src, n);
+                off += n;
+            };
+            put(L.attn_norm.data(), an_b);
+            put(L.attn_q_norm.data(), qn_b);
+            put(L.attn_k_norm.data(), kn_b);
+            put(L.ffn_norm.data(), fn_b);
+            put(L.router_q8.data(), rt_b);
+            meta[off++] = L.wq_lut.per_row_scale ? 1 : 0;
+            meta[off++] = L.wk_lut.per_row_scale ? 1 : 0;
+            meta[off++] = L.wv_lut.per_row_scale ? 1 : 0;
+            meta[off++] = L.wo_lut.per_row_scale ? 1 : 0;
+            for (int e = 0; e < n_exp; ++e) meta[off++] = L.exp_gate_lut[static_cast<std::size_t>(e)].per_row_scale ? 1 : 0;
+            for (int e = 0; e < n_exp; ++e) meta[off++] = L.exp_up_lut[static_cast<std::size_t>(e)].per_row_scale ? 1 : 0;
+            for (int e = 0; e < n_exp; ++e) meta[off++] = L.exp_down_lut[static_cast<std::size_t>(e)].per_row_scale ? 1 : 0;
+
+            items.push_back({LutpBlobKind::LAYER_META, static_cast<uint32_t>(l),
+                             meta.data(), meta.size(), 64ULL});
+
+            const uint8_t *arena_ptr = L.weight_arena.base;
+            std::size_t arena_sz = L.weight_arena.used;
+            if (!arena_ptr && loaded_from_lutp) {
+                const LutpBlobDesc *ab = lutp.find_blob(LutpBlobKind::LAYER_ARENA, static_cast<uint32_t>(l));
+                if (!ab) throw std::runtime_error("MapleRuntime::save_lutp: missing mapped arena blob");
+                arena_ptr = lutp.mapped + ab->offset;
+                arena_sz = static_cast<std::size_t>(ab->size);
+            }
+            const std::size_t arena_align = (arena_sz >= (2ULL << 20)) ? (2ULL << 20) : 64ULL;
+            items.push_back({LutpBlobKind::LAYER_ARENA, static_cast<uint32_t>(l),
+                             arena_ptr, arena_sz, arena_align});
+        }
+        write_lutp_atomic(cache_path, hdr, items);
+    }
+
+    void init_rope_and_scratch() {
+        const auto &hp = gguf.hp;
+        const int q_dim  = hp.n_head * hp.head_dim;
+        const int kv_dim = hp.n_head_kv * hp.head_dim;
+
+        rope_inv_freq.resize(static_cast<std::size_t>(hp.rope_dim / 2));
+        rope_cos_buf.assign(static_cast<std::size_t>(hp.rope_dim / 2), 1.0f);
+        rope_sin_buf.assign(static_cast<std::size_t>(hp.rope_dim / 2), 0.0f);
+        for (int d = 0; d < hp.rope_dim / 2; ++d) {
+            rope_inv_freq[static_cast<std::size_t>(d)] =
+                1.0f / std::pow(hp.rope_freq_base, (2.0f * d) / static_cast<float>(hp.rope_dim));
+        }
+
+        x.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
+        xn.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
+        q_buf.assign(static_cast<std::size_t>(q_dim), 0.0f);
+        k_buf.assign(static_cast<std::size_t>(kv_dim), 0.0f);
+        v_buf.assign(static_cast<std::size_t>(kv_dim), 0.0f);
+        attn_out.assign(static_cast<std::size_t>(q_dim), 0.0f);
+        router_logits.assign(static_cast<std::size_t>(hp.n_experts), 0.0f);
+        router_probs.assign(static_cast<std::size_t>(hp.n_experts), 0.0f);
+        exp_gate.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
+        exp_up.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
+        exp_h.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
+        exp_out_exact.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
+        fd_m_buf.assign(16ULL * 16ULL, 0.0f);
+        fd_l_buf.assign(16ULL * 16ULL, 0.0f);
+        fd_o_buf.assign(16ULL * 16ULL * 128ULL, 0.0f);
+        sc_blk_buf.assign(16ULL * 8ULL * 256ULL, 0.0f);
+        logits.assign(static_cast<std::size_t>(hp.vocab_size), 0.0f);
+        const int max_d_k = std::max(hp.d_model, q_dim);
+        act_d.K = max_d_k;
+        act_d.lut.assign(static_cast<std::size_t>(max_d_k / 64) * 512ULL, 0);
+        act_d.x_sc.assign(static_cast<std::size_t>(max_d_k / 64), 0.0f);
+        act_exp.resize(static_cast<std::size_t>(hp.n_experts_used));
+        for (int k = 0; k < hp.n_experts_used; ++k) {
+            act_exp[static_cast<std::size_t>(k)].K = hp.ffn_exp;
+            act_exp[static_cast<std::size_t>(k)].lut.assign(static_cast<std::size_t>(hp.ffn_exp / 64) * 512ULL, 0);
+            act_exp[static_cast<std::size_t>(k)].x_sc.assign(static_cast<std::size_t>(hp.ffn_exp / 64), 0.0f);
+        }
+        xq_r.resize(static_cast<std::size_t>(hp.d_model / 32));
+    }
+
+    bool try_load_from_lutp(const std::string &cache_path, double t0) {
+        const auto &hp = gguf.hp;
+        const int q_dim  = hp.n_head * hp.head_dim;
+        const int kv_dim = hp.n_head_kv * hp.head_dim;
+        try {
+            lutp.open_and_validate(cache_path, gguf_src_size, gguf_src_fp);
+            const auto &h = lutp.hdr;
+            if (h.arch_id != LUTP_ARCH_MAPLE ||
+                h.n_layers != static_cast<uint32_t>(hp.n_layers) ||
+                h.d_model != static_cast<uint32_t>(hp.d_model) ||
+                h.vocab_size != static_cast<uint32_t>(hp.vocab_size) ||
+                h.n_head != static_cast<uint32_t>(hp.n_head) ||
+                h.n_head_kv != static_cast<uint32_t>(hp.n_head_kv) ||
+                h.head_dim != static_cast<uint32_t>(hp.head_dim) ||
+                h.ffn_exp != static_cast<uint32_t>(hp.ffn_exp) ||
+                h.n_experts != static_cast<uint32_t>(hp.n_experts) ||
+                h.n_experts_used != static_cast<uint32_t>(hp.n_experts_used) ||
+                h.rope_dim != static_cast<uint32_t>(hp.rope_dim)) {
+                throw std::runtime_error("geometry mismatch");
+            }
+            if (use_sieve && ((h.flags & LUTP_FLAG_HAS_SIEVE) == 0u)) {
+                throw std::runtime_error("cache built without 1-bit sieve");
+            }
+
+            const std::size_t emb_elems = static_cast<std::size_t>(hp.vocab_size) * hp.d_model;
+            const std::size_t emb_bytes = emb_elems * sizeof(uint16_t);
+            token_embd_ram.resize(emb_elems);
+            std::memcpy(token_embd_ram.data(), lutp.blob_ptr(LutpBlobKind::TOKEN_EMBD_F16, 0, emb_bytes), emb_bytes);
+
+            const std::size_t on_bytes = static_cast<std::size_t>(hp.d_model) * sizeof(float);
+            output_norm.resize(static_cast<std::size_t>(hp.d_model));
+            std::memcpy(output_norm.data(), lutp.blob_ptr(LutpBlobKind::OUTPUT_NORM_F32, 0, on_bytes), on_bytes);
+
+            const std::size_t out_bytes = static_cast<std::size_t>(hp.vocab_size) *
+                                          static_cast<std::size_t>(hp.d_model / 256) * sizeof(BlockQ4_K);
+            output_q4k_ram.resize(out_bytes);
+            std::memcpy(output_q4k_ram.data(), lutp.blob_ptr(LutpBlobKind::OUTPUT_Q4K, 0, out_bytes), out_bytes);
+
+            if (use_sieve) {
+                lm_sieve.V = hp.vocab_size;
+                lm_sieve.K = hp.d_model;
+                lm_sieve.words = hp.d_model / 64;
+                const std::size_t sb_bytes = static_cast<std::size_t>(lm_sieve.V) * lm_sieve.words * sizeof(uint64_t);
+                const std::size_t sn_bytes = static_cast<std::size_t>(lm_sieve.V) * sizeof(float);
+                lm_sieve.bits.resize(static_cast<std::size_t>(lm_sieve.V) * lm_sieve.words);
+                lm_sieve.norms.resize(static_cast<std::size_t>(lm_sieve.V));
+                std::memcpy(lm_sieve.bits.data(), lutp.blob_ptr(LutpBlobKind::SIEVE_BITS, 0, sb_bytes), sb_bytes);
+                std::memcpy(lm_sieve.norms.data(), lutp.blob_ptr(LutpBlobKind::SIEVE_NORMS, 0, sn_bytes), sn_bytes);
+                lm_sieve.ready = true;
+            }
+
+            layers.clear();
+            layers.resize(static_cast<std::size_t>(hp.n_layers));
+            const int swa_win = (hp.sliding_window > 0) ? hp.sliding_window : max_seq;
+            const int n_swa_cnt = static_cast<int>(std::count(hp.sliding_window_pattern.begin(),
+                                                              hp.sliding_window_pattern.end(), uint8_t(1)));
+            const std::size_t an_b = static_cast<std::size_t>(hp.d_model) * sizeof(float);
+            const std::size_t qn_b = static_cast<std::size_t>(hp.head_dim) * sizeof(float);
+            const std::size_t kn_b = static_cast<std::size_t>(hp.head_dim) * sizeof(float);
+            const std::size_t fn_b = static_cast<std::size_t>(hp.d_model) * sizeof(float);
+            const std::size_t rt_cnt = static_cast<std::size_t>(hp.n_experts) * (hp.d_model / 32);
+            const std::size_t rt_b = rt_cnt * sizeof(BlockQ8_0);
+            const std::size_t n_flags = 4ULL + 3ULL * static_cast<std::size_t>(hp.n_experts);
+            const std::size_t meta_sz = an_b + qn_b + kn_b + fn_b + rt_b + n_flags;
+
+            std::size_t total_mmap_arena = 0;
+            for (int l = 0; l < hp.n_layers; ++l) {
+                auto &L = layers[static_cast<std::size_t>(l)];
+                L.is_swa = (static_cast<std::size_t>(l) < hp.sliding_window_pattern.size())
+                               ? (hp.sliding_window_pattern[static_cast<std::size_t>(l)] != 0) : false;
+                L.swiglu_clamp = (static_cast<std::size_t>(l) < hp.swiglu_clamp_exp.size())
+                                     ? hp.swiglu_clamp_exp[static_cast<std::size_t>(l)] : 7.0f;
+
+                const uint8_t *mp = lutp.blob_ptr(LutpBlobKind::LAYER_META, static_cast<uint32_t>(l), meta_sz);
+                std::size_t off = 0;
+                L.attn_norm.resize(static_cast<std::size_t>(hp.d_model));
+                std::memcpy(L.attn_norm.data(), mp + off, an_b); off += an_b;
+                L.attn_q_norm.resize(static_cast<std::size_t>(hp.head_dim));
+                std::memcpy(L.attn_q_norm.data(), mp + off, qn_b); off += qn_b;
+                L.attn_k_norm.resize(static_cast<std::size_t>(hp.head_dim));
+                std::memcpy(L.attn_k_norm.data(), mp + off, kn_b); off += kn_b;
+                L.ffn_norm.resize(static_cast<std::size_t>(hp.d_model));
+                std::memcpy(L.ffn_norm.data(), mp + off, fn_b); off += fn_b;
+                L.router_q8.resize(rt_cnt);
+                std::memcpy(L.router_q8.data(), mp + off, rt_b); off += rt_b;
+
+                const uint8_t *fl = mp + off;
+                const bool pr_wq = fl[0] != 0, pr_wk = fl[1] != 0, pr_wv = fl[2] != 0, pr_wo = fl[3] != 0;
+                const uint8_t *pr_gate = fl + 4;
+                const uint8_t *pr_up   = pr_gate + hp.n_experts;
+                const uint8_t *pr_down = pr_up   + hp.n_experts;
+
+                auto mat_arena_bytes = [](int M, int K, bool pr) -> std::size_t {
+                    return veclut_tq2_idx_bytes_aligned(M, K) + veclut_tq2_sc_bytes_aligned(M, K, pr);
+                };
+                std::size_t expected_arena = mat_arena_bytes(q_dim, hp.d_model, pr_wq) +
+                                             mat_arena_bytes(kv_dim, hp.d_model, pr_wk) +
+                                             mat_arena_bytes(kv_dim, hp.d_model, pr_wv) +
+                                             mat_arena_bytes(hp.d_model, q_dim, pr_wo);
+                for (int e = 0; e < hp.n_experts; ++e) {
+                    expected_arena += mat_arena_bytes(hp.ffn_exp, hp.d_model, pr_gate[e] != 0);
+                    expected_arena += mat_arena_bytes(hp.ffn_exp, hp.d_model, pr_up[e] != 0);
+                    expected_arena += mat_arena_bytes(hp.d_model, hp.ffn_exp, pr_down[e] != 0);
+                }
+
+                // Allocate anonymous 2 MiB-aligned MADV_HUGEPAGE arena (avoids ext4 4 KiB file-mmap TLB thrashing!)
+                L.weight_arena.allocate(expected_arena);
+                lutp.read_blob_into(LutpBlobKind::LAYER_ARENA, static_cast<uint32_t>(l),
+                                    L.weight_arena.base, expected_arena);
+                L.weight_arena.used = expected_arena;
+                uint8_t *arena_base = L.weight_arena.base;
+                std::size_t aoff = 0;
+                auto map_view = [&](int M, int K, bool pr) -> VecLutTQ2Mat {
+                    VecLutTQ2Mat v;
+                    v.M = M; v.K = K; v.per_row_scale = pr; v.owns_mem = false;
+                    aoff = align_up_sz(aoff, 64ULL);
+                    v.idx = arena_base + aoff;
+                    aoff += veclut_tq2_idx_bytes_aligned(M, K);
+                    aoff = align_up_sz(aoff, 64ULL);
+                    uint8_t *sc_ptr = arena_base + aoff;
+                    aoff += veclut_tq2_sc_bytes_aligned(M, K, pr);
+                    if (pr) v.sc_row = reinterpret_cast<float *>(sc_ptr);
+                    else    v.sc_blk = reinterpret_cast<uint16_t *>(sc_ptr);
+                    return v;
+                };
+                L.wq_lut = map_view(q_dim, hp.d_model, pr_wq);
+                L.wk_lut = map_view(kv_dim, hp.d_model, pr_wk);
+                L.wv_lut = map_view(kv_dim, hp.d_model, pr_wv);
+                L.wo_lut = map_view(hp.d_model, q_dim, pr_wo);
+                L.exp_gate_lut.resize(static_cast<std::size_t>(hp.n_experts));
+                L.exp_up_lut.resize(static_cast<std::size_t>(hp.n_experts));
+                L.exp_down_lut.resize(static_cast<std::size_t>(hp.n_experts));
+                for (int e = 0; e < hp.n_experts; ++e) {
+                    L.exp_gate_lut[static_cast<std::size_t>(e)] = map_view(hp.ffn_exp, hp.d_model, pr_gate[e] != 0);
+                    L.exp_up_lut[static_cast<std::size_t>(e)]   = map_view(hp.ffn_exp, hp.d_model, pr_up[e] != 0);
+                    L.exp_down_lut[static_cast<std::size_t>(e)] = map_view(hp.d_model, hp.ffn_exp, pr_down[e] != 0);
+                }
+                total_mmap_arena += expected_arena;
+
+                L.kv_cap = L.is_swa ? std::min(max_seq, swa_win) : max_seq;
+                L.kv_head_dim = hp.head_dim;
+                L.k_cache.assign(static_cast<std::size_t>(L.kv_cap) * kv_dim, uint16_t(0));
+                L.v_cache.assign(static_cast<std::size_t>(L.kv_cap) * kv_dim, uint16_t(0));
+            }
+
+            if (gguf.mapped && gguf.file_size > 0) {
+                ::madvise(const_cast<uint8_t *>(gguf.mapped), gguf.file_size, MADV_DONTNEED);
+            }
+            if (gguf.fd >= 0 && gguf.file_size > 0) {
+                ::posix_fadvise(gguf.fd, 0, static_cast<off_t>(gguf.file_size), POSIX_FADV_DONTNEED);
+            }
+            gguf.close_file();
+            if (lutp.mapped && lutp.file_size > 0) {
+                ::madvise(const_cast<uint8_t *>(lutp.mapped), lutp.file_size, MADV_DONTNEED);
+            }
+            if (lutp.fd >= 0 && lutp.file_size > 0) {
+                ::posix_fadvise(lutp.fd, 0, static_cast<off_t>(lutp.file_size), POSIX_FADV_DONTNEED);
+            }
+            lutp.close_file();
+
+            init_rope_and_scratch();
+            loaded_from_lutp = true;
+            std::fprintf(stderr,
+                         "[INIT] Loaded Maple-Preview from .lutp cache (%dL: %d SWA-%d + %d Global | %dE top-%d) in %.2f s | hugepage-arena=%.2f GB | sieve=%s\n",
+                         hp.n_layers, n_swa_cnt, swa_win, hp.n_layers - n_swa_cnt, hp.n_experts, hp.n_experts_used,
+                         (now_ms() - t0) / 1000.0, total_mmap_arena / 1e9,
+                         use_sieve ? "1bit-Sieve" : "Full-Q4_K");
+            return true;
+        } catch (...) {
+            lutp.close_file();
+            layers.clear();
+            lm_sieve.ready = false;
+            loaded_from_lutp = false;
+            return false;
+        }
+    }
 
     void load(const std::string &path, bool veclut_mode, bool sieve_mode, int threads, int max_seq_len = 2048,
-              const std::function<void(int, int)> &progress_cb = nullptr) {
+              const std::function<void(int, int)> &progress_cb = nullptr,
+              const std::string &cache_path = "", bool auto_save_cache = false) {
         const double t0 = now_ms();
         use_veclut = veclut_mode;
         use_sieve = sieve_mode;
         n_threads = std::max(1, threads);
         max_seq = max_seq_len;
-        if (max_seq <= 0) throw std::invalid_argument("MapleRuntime::load: max_seq must be > 0");
+        if (max_seq <= 0 || max_seq > 65536) {
+            throw std::invalid_argument("MapleRuntime::load: max_seq must be in [1, 65536]");
+        }
         lm_sieve.ready = false;
+        loaded_from_lutp = false;
+        lutp.close_file();
 
         gguf.open(path);
+        gguf_src_size = static_cast<uint64_t>(gguf.file_size);
+        gguf_src_fp = compute_gguf_fingerprint(gguf.mapped, gguf.file_size);
         const auto &hp = gguf.hp;
 
         if (gguf.arch != "maple") {
@@ -179,6 +499,14 @@ public:
         }
         if (!std::isfinite(hp.rms_eps) || hp.rms_eps <= 0.0f || !std::isfinite(hp.expert_weights_scale)) {
             throw std::runtime_error("Invalid Maple rms_eps or expert_weights_scale");
+        }
+
+        // Fast zero-copy .lutp shader-cache path (skips 10-12s GGUF repacking)
+        if (use_veclut && !cache_path.empty()) {
+            if (try_load_from_lutp(cache_path, t0)) {
+                if (progress_cb) progress_cb(hp.n_layers, hp.n_layers);
+                return;
+            }
         }
 
         const auto drop_mmap = [&](const uint8_t *p, std::size_t sz) {
@@ -444,31 +772,8 @@ public:
             gguf.close_file();
         }
 
-        // Allocate persistent scratch buffers
-        x.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
-        xn.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
-        q_buf.assign(static_cast<std::size_t>(q_dim), 0.0f);
-        k_buf.assign(static_cast<std::size_t>(kv_dim), 0.0f);
-        v_buf.assign(static_cast<std::size_t>(kv_dim), 0.0f);
-        attn_out.assign(static_cast<std::size_t>(q_dim), 0.0f);
-        router_logits.assign(static_cast<std::size_t>(hp.n_experts), 0.0f);
-        router_probs.assign(static_cast<std::size_t>(hp.n_experts), 0.0f);
-        exp_gate.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
-        exp_up.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
-        exp_h.assign(static_cast<std::size_t>(hp.n_experts_used) * hp.ffn_exp, 0.0f);
-        exp_out_exact.assign(static_cast<std::size_t>(hp.d_model), 0.0f);
-        logits.assign(static_cast<std::size_t>(hp.vocab_size), 0.0f);
-        const int max_d_k = std::max(hp.d_model, q_dim);
-        act_d.K = max_d_k;
-        act_d.lut.assign(static_cast<std::size_t>(max_d_k / 64) * 512ULL, 0);
-        act_d.x_sc.assign(static_cast<std::size_t>(max_d_k / 64), 0.0f);
-        act_exp.resize(static_cast<std::size_t>(hp.n_experts_used));
-        for (int k = 0; k < hp.n_experts_used; ++k) {
-            act_exp[static_cast<std::size_t>(k)].K = hp.ffn_exp;
-            act_exp[static_cast<std::size_t>(k)].lut.assign(static_cast<std::size_t>(hp.ffn_exp / 64) * 512ULL, 0);
-            act_exp[static_cast<std::size_t>(k)].x_sc.assign(static_cast<std::size_t>(hp.ffn_exp / 64), 0.0f);
-        }
-        xq_r.resize(static_cast<std::size_t>(hp.d_model / 32));
+        // Allocate persistent scratch buffers & RoPE frequencies
+        init_rope_and_scratch();
 
         std::fprintf(stderr,
                      "[INIT] Loaded Maple-Preview (%dL: %d SWA-%d + %d Global | %dE top-%d) in %.2f s | mode=%s | sieve=%s | packed=%.2f GB\n",
@@ -477,6 +782,17 @@ public:
                      use_veclut ? "Vec-LUT-2b" : "Exact-FP32",
                      use_sieve ? "1bit-Sieve" : "Full-Q4_K",
                      total_packed / 1e9);
+
+        if (use_veclut && auto_save_cache && !cache_path.empty()) {
+            const double tc0 = now_ms();
+            try {
+                save_lutp(cache_path);
+                std::fprintf(stderr, "[CACHE] Saved .lutp shader-cache to %s in %.2f s\n",
+                             cache_path.c_str(), (now_ms() - tc0) / 1000.0);
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "[CACHE] Warning: could not save .lutp cache (%s)\n", e.what());
+            }
+        }
     }
 
     void reset_state() {
@@ -553,12 +869,12 @@ public:
 
             int top_e[16];
             float top_w[16];
-            // FlashDecoding partial buffers for long-context GQA (stack-allocated, zero heap overhead)
+            // FlashDecoding partial buffers for long-context GQA (member scratch buffers, low stack usage)
             // Support up to 16 threads x 16 Q heads x max(head_dim<=128); fallback to per-hq if larger.
             const bool can_flash_gqa = (hp.head_dim <= 128 && hp.n_head <= 16 && hp.n_head_kv <= 8 && gqa_ratio <= 8 && n_threads <= 16);
-            float fd_m[16][16];
-            float fd_l[16][16];
-            alignas(32) float fd_o[16][16][128];
+            float (*fd_m)[16] = reinterpret_cast<float (*)[16]>(fd_m_buf.data());
+            float (*fd_l)[16] = reinterpret_cast<float (*)[16]>(fd_l_buf.data());
+            float (*fd_o)[16][128] = reinterpret_cast<float (*)[16][128]>(fd_o_buf.data());
 
             #pragma omp parallel num_threads(n_threads)
             {
@@ -662,7 +978,7 @@ public:
 
                         constexpr int BLK = 256;
                         constexpr float V_SKIP_THRESH = -14.0f;
-                        float sc_blk[8][BLK];
+                        float (*sc_blk)[BLK] = reinterpret_cast<float (*)[BLK]>(sc_blk_buf.data() + static_cast<std::size_t>(tid) * 8ULL * BLK);
 
                         for (int hkv = 0; hkv < hp.n_head_kv; ++hkv) {
                             const int hq0 = hkv * gqa_ratio;
@@ -737,7 +1053,7 @@ public:
                                             const __m256 vc = _mm256_set1_ps(corr);
                                             float *oh = fd_o[tid][hq0 + r];
                                             for (int d = 0; d < hp.head_dim; d += 8) {
-                                                _mm256_store_ps(oh + d, _mm256_mul_ps(_mm256_load_ps(oh + d), vc));
+                                                _mm256_storeu_ps(oh + d, _mm256_mul_ps(_mm256_loadu_ps(oh + d), vc));
                                             }
                                         }
                                         m_loc[r] = m_blk[r];
@@ -774,10 +1090,10 @@ public:
                                         float *o3 = fd_o[tid][hq0 + 3];
                                         for (int d = 0; d < hp.head_dim; d += 8) {
                                             const __m256 vv = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(vt + d)));
-                                            _mm256_store_ps(o0 + d, _mm256_fmadd_ps(w0, vv, _mm256_load_ps(o0 + d)));
-                                            _mm256_store_ps(o1 + d, _mm256_fmadd_ps(w1, vv, _mm256_load_ps(o1 + d)));
-                                            _mm256_store_ps(o2 + d, _mm256_fmadd_ps(w2, vv, _mm256_load_ps(o2 + d)));
-                                            _mm256_store_ps(o3 + d, _mm256_fmadd_ps(w3, vv, _mm256_load_ps(o3 + d)));
+                                            _mm256_storeu_ps(o0 + d, _mm256_fmadd_ps(w0, vv, _mm256_loadu_ps(o0 + d)));
+                                            _mm256_storeu_ps(o1 + d, _mm256_fmadd_ps(w1, vv, _mm256_loadu_ps(o1 + d)));
+                                            _mm256_storeu_ps(o2 + d, _mm256_fmadd_ps(w2, vv, _mm256_loadu_ps(o2 + d)));
+                                            _mm256_storeu_ps(o3 + d, _mm256_fmadd_ps(w3, vv, _mm256_loadu_ps(o3 + d)));
                                         }
                                     } else {
                                         for (int d = 0; d < hp.head_dim; d += 8) {
@@ -785,7 +1101,7 @@ public:
                                             for (int r = 0; r < gqa_ratio; ++r) {
                                                 if (w[r] > 0.0f) {
                                                     float *oh = fd_o[tid][hq0 + r];
-                                                    _mm256_store_ps(oh + d, _mm256_fmadd_ps(_mm256_set1_ps(w[r]), vv, _mm256_load_ps(oh + d)));
+                                                    _mm256_storeu_ps(oh + d, _mm256_fmadd_ps(_mm256_set1_ps(w[r]), vv, _mm256_loadu_ps(oh + d)));
                                                 }
                                             }
                                         }
@@ -814,10 +1130,11 @@ public:
                                 l_all += fd_l[p][hq] * w;
                                 const __m256 vw = _mm256_set1_ps(w);
                                 for (int d = 0; d < hp.head_dim; d += 8) {
-                                    _mm256_storeu_ps(oh + d, _mm256_fmadd_ps(vw, _mm256_load_ps(fd_o[p][hq] + d), _mm256_loadu_ps(oh + d)));
+                                    _mm256_storeu_ps(oh + d, _mm256_fmadd_ps(vw, _mm256_loadu_ps(fd_o[p][hq] + d), _mm256_loadu_ps(oh + d)));
                                 }
                             }
-                            const __m256 inv_l = _mm256_set1_ps(1.0f / l_all);
+                            const float inv_l_val = (l_all > 0.0f && std::isfinite(l_all)) ? (1.0f / l_all) : 0.0f;
+                            const __m256 inv_l = _mm256_set1_ps(inv_l_val);
                             for (int d = 0; d < hp.head_dim; d += 8) {
                                 _mm256_storeu_ps(oh + d, _mm256_mul_ps(_mm256_loadu_ps(oh + d), inv_l));
                             }
@@ -864,7 +1181,8 @@ public:
                                     }
                                 }
                             }
-                            const __m256 inv_l = _mm256_set1_ps(1.0f / l_sum);
+                            const float inv_l_val = (l_sum > 0.0f && std::isfinite(l_sum)) ? (1.0f / l_sum) : 0.0f;
+                            const __m256 inv_l = _mm256_set1_ps(inv_l_val);
                             for (int d = 0; d < hp.head_dim; d += 8) {
                                 _mm256_storeu_ps(oh + d, _mm256_mul_ps(_mm256_loadu_ps(oh + d), inv_l));
                             }
@@ -1059,7 +1377,7 @@ public:
                             for (int d = 0; d < hp.head_dim; ++d) oh[d] += w * f16_to_f32(vt[d]);
                         }
                     }
-                    const float inv_l = 1.0f / l_sum;
+                    const float inv_l = (l_sum > 0.0f && std::isfinite(l_sum)) ? (1.0f / l_sum) : 0.0f;
                     for (int d = 0; d < hp.head_dim; ++d) oh[d] *= inv_l;
                 }
                 gemv_tq2_0_f32_exact(L.wo_raw, attn_out.data(), exp_out_exact.data(), D, q_dim, n_threads);
@@ -1161,7 +1479,7 @@ public:
             }
             prof.lm_ms += now_ms() - tl0;
         }
-        prof.total_ms = now_ms() - t_all0;
+        prof.total_ms += now_ms() - t_all0;
         return next_tok;
     }
 
@@ -1417,7 +1735,8 @@ public:
                                 }
                             }
                         }
-                        const __m256 inv_l = _mm256_set1_ps(1.0f / l_sum);
+                        const float inv_l_val = (l_sum > 0.0f && std::isfinite(l_sum)) ? (1.0f / l_sum) : 0.0f;
+                        const __m256 inv_l = _mm256_set1_ps(inv_l_val);
                         for (int d = 0; d < hp.head_dim; d += 8) {
                             _mm256_storeu_ps(oh + d, _mm256_mul_ps(_mm256_loadu_ps(oh + d), inv_l));
                         }

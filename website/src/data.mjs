@@ -3,6 +3,7 @@ export const REPO = 'https://github.com/marcin-titkin/lutcore';
 export const SUPPORT = 'https://buymeacoffee.com/lutcore';
 export const AUTHOR = { name: 'Marcin Titkin', url: 'https://titkin.com', github: 'https://github.com/marcin-titkin' };
 export const MODEL = 'https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF';
+export const MODEL_MAPLE = 'https://huggingface.co/boro64/Maple-Preview-20B-A1B-GGUF';
 
 export const BENCH = [
   { cooling: 'closed', engine: 'llama.cpp', mode: 'cpu', threads: 3, avg: 4.96 },
@@ -27,7 +28,7 @@ export const RACE = {
 export const ISA = ['avx2', 'f16c', 'fma', 'bmi1', 'bmi2', 'movbe'];
 
 export const DISTROS = [
-  ['Ubuntu / Debian', 'sudo apt update && sudo apt install -y build-essential curl git'],
-  ['Fedora', 'sudo dnf install -y gcc-c++ make curl git'],
-  ['Arch', 'sudo pacman -S --needed base-devel curl git'],
+  ['Ubuntu / Debian', 'sudo apt update && sudo apt install -y build-essential curl git poppler-utils'],
+  ['Fedora', 'sudo dnf install -y gcc-c++ make curl git poppler-utils'],
+  ['Arch', 'sudo pacman -S --needed base-devel curl git poppler'],
 ];

@@ -126,9 +126,16 @@ struct CliUi {
                      e_teal(), e_reset(), e_dim(), e_reset(), e_bold(), model_name, e_reset(), e_dim(), arch_desc, e_reset());
         std::fprintf(stderr, "  %s│%s  %sKernel%s   %s%s%s + %s%s%s\n",
                      e_teal(), e_reset(), e_dim(), e_reset(), e_emerald(), mode_str, e_reset(), e_cyan(), sieve_str, e_reset());
-        std::fprintf(stderr, "  %s│%s  %sMemory%s   %s%.2f GiB RAM%s · %s%.1f MiB Swap%s · loaded in %.1fs\n",
-                     e_teal(), e_reset(), e_dim(), e_reset(), e_bold(), rss_mib / 1024.0, e_reset(),
-                     (swap_mib == 0.0 ? e_emerald() : e_yellow()), swap_mib, e_reset(), load_s);
+        char mem_buf[128];
+        if (rss_mib >= 0.0 && swap_mib >= 0.0) {
+            std::snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB RAM · %.1f MiB Swap", rss_mib / 1024.0, swap_mib);
+        } else if (rss_mib >= 0.0) {
+            std::snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB RAM · Swap N/A", rss_mib / 1024.0);
+        } else {
+            std::snprintf(mem_buf, sizeof(mem_buf), "RAM N/A · Swap N/A");
+        }
+        std::fprintf(stderr, "  %s│%s  %sMemory%s   %s%s%s · loaded in %.1fs\n",
+                     e_teal(), e_reset(), e_dim(), e_reset(), e_bold(), mem_buf, e_reset(), load_s);
         std::fprintf(stderr, "  %s│%s  %sRuntime%s  %dT · ctx %d · max_gen %d · %s%s%s · %s\n",
                      e_teal(), e_reset(), e_dim(), e_reset(), threads, ctx_len, max_gen,
                      e_temp(temp_c), tbuf, e_reset(), mbuf);

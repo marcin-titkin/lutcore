@@ -20,6 +20,7 @@ public:
     std::vector<std::string> special_tokens;
     std::string byte_to_u8[256];
     std::unordered_map<std::string, uint8_t> u8_to_byte;
+    bool single_digit_split = false; // Qwen2/Qwen3 pre-tokenizer splits each ASCII digit separately (\p{N})
 
     void init(const std::vector<std::string> &vocab,
               const std::vector<int32_t> &token_types,
@@ -174,8 +175,9 @@ private:
             } else if (is_word_byte(c)) {
                 while (i < n && is_word_byte(static_cast<uint8_t>(s[i]))) ++i;
             } else if (is_ascii_digit(c)) {
+                const int max_d = single_digit_split ? 1 : 3;
                 int cnt = 0;
-                while (i < n && is_ascii_digit(static_cast<uint8_t>(s[i])) && cnt < 3) { ++i; ++cnt; }
+                while (i < n && is_ascii_digit(static_cast<uint8_t>(s[i])) && cnt < max_d) { ++i; ++cnt; }
             } else if (is_punct_byte(c)) {
                 ++i;
                 while (i < n && is_punct_byte(static_cast<uint8_t>(s[i])) && match_gpt2_contraction(s, i) == 0) ++i;

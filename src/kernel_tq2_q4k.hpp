@@ -178,6 +178,7 @@ struct VecLutTQ2Mat {
 };
 
 inline bool is_per_row_tq2_0(const uint8_t *w_raw, int M, int K) noexcept {
+    if (!w_raw || M <= 0 || K <= 256 || (K % 256) != 0) return false;
     const int nb = K / 256;
     const auto *blks = reinterpret_cast<const BlockTQ2_0 *>(w_raw);
     for (int r = 0; r < M; ++r) {
@@ -297,16 +298,20 @@ inline void prepare_veclut_act_range_6b(const float *x, int g_beg, int g_end, Ve
         const float *xg = x + g * 64;
         float max_pair = 0.0f;
         for (int p = 0; p < 32; ++p) {
-            const float s = std::fabs(xg[p * 2]) + std::fabs(xg[p * 2 + 1]);
-            if (s > max_pair) max_pair = s;
+            const float a = xg[p * 2], b = xg[p * 2 + 1];
+            if (std::isfinite(a) && std::isfinite(b)) {
+                const float s = std::fabs(a) + std::fabs(b);
+                if (std::isfinite(s) && s > max_pair) max_pair = s;
+            }
         }
-        const float sc = (max_pair > 1e-12f) ? (max_pair / 63.0f) : 0.0f;
-        const float inv = (sc > 1e-12f) ? (1.0f / sc) : 0.0f;
+        const float sc = (max_pair > 1e-12f && std::isfinite(max_pair)) ? (max_pair / 63.0f) : 0.0f;
+        const float inv = (sc > 1e-12f && std::isfinite(sc)) ? (1.0f / sc) : 0.0f;
         act.x_sc[g] = sc;
         int8_t *lg = act.lut.data() + static_cast<std::size_t>(g) * 512ULL;
         for (int p = 0; p < 32; ++p) {
-            const float x0 = xg[p * 2] * inv;
-            const float x1 = xg[p * 2 + 1] * inv;
+            const float raw0 = xg[p * 2], raw1 = xg[p * 2 + 1];
+            const float x0 = std::isfinite(raw0) ? (raw0 * inv) : 0.0f;
+            const float x1 = std::isfinite(raw1) ? (raw1 * inv) : 0.0f;
             const __m128 base = _mm_set_ps(0.0f, x0, 0.0f, -x0);
             const __m128 vx1  = _mm_set1_ps(x1);
             const __m128i r0 = _mm_cvtps_epi32(_mm_max_ps(vmin, _mm_min_ps(vmax, _mm_sub_ps(base, vx1))));

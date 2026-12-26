@@ -29,7 +29,8 @@
       }
       const done = n === total;
       p.el.classList.toggle('running', !done);
-      p.count.textContent = done ? T.race.done.replace('{t}', `${fmt(total / tps, 1)} s`) : `${n} tok, ${fmt(sec, 1)} s`;
+      const u = T.units || { tok: 'tok', sec: 's', min: 'min' };
+      p.count.textContent = done ? T.race.done.replace('{t}', `${fmt(total / tps, 1)} ${u.sec}`) : `${n} ${u.tok}, ${fmt(sec, 1)} ${u.sec}`;
       return done;
     };
     const setMode = () => panes.forEach((p) => {
@@ -61,7 +62,8 @@
   /* Time to wait for an answer */
   {
     const len = $('#len'), out = $('.slider output b'), cells = $$('[data-tps].wait');
-    const time = (s) => { s = Math.round(s); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+    const u = T.units || { tok: 'tok', sec: 's', min: 'min' };
+    const time = (s) => { s = Math.round(s); return s < 60 ? `${s} ${u.sec}` : `${Math.floor(s / 60)} ${u.min} ${s % 60} ${u.sec}`; };
     const upd = () => { fill(len); out.textContent = fmt(+len.value); cells.forEach((c) => { c.textContent = time(len.value / c.dataset.tps); }); };
     len.oninput = upd; upd();
   }
@@ -130,17 +132,18 @@
       if (os !== 'linux') { worst('no'); why.push(C.osNo); }
       const words = area.value.toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean);
       const pasted = words.length > 0 && $('.paste').open;
-      if (pasted) {
+      if (cpu === 'arm') { worst('no'); why.push(C.arm); }
+      else if (pasted) {
         if (!words.includes('flags') && !words.includes('fpu')) { worst('unsure'); why.push(C.flagsBad); }
         else {
           const miss = T.isa.filter((i) => !words.includes(i));
           if (miss.length) { worst('no'); why.push(C.missing.replace('{f}', miss.join(', ').toUpperCase())); } else why.push(C.flagsOk);
         }
-      } else if (cpu === 'arm') { worst('no'); why.push(C.arm); }
-      else if (cpu === 'unknown') { worst('unsure'); why.push(C.unknown); }
+      } else if (cpu === 'unknown') { worst('unsure'); why.push(C.unknown); }
       else if (cpu === 'core') why.push(C.core);
-      if (ram < 10) { worst('no'); why.push(C.ram8); }
-      else if (ram < 16) { worst('tight'); why.push(C.ram12); }
+      if (ram < 8) { worst('no'); why.push(C.ram8); }
+      else if (ram < 10) { worst('tight'); why.push(C.ram8); }
+      else if (ram < 16 && v !== 'no') { worst('tight'); why.push(C.ram12); }
       else if (v !== 'no') why.push(C.ramOk);
       if (v === 'yes' || v === 'tight') why.push(cpu === 'n100' ? C.n100 : C.speed, C.disk);
       box.dataset.v = v;
@@ -187,6 +190,7 @@
     const search = (query) => {
       const all = words(query), key = all.filter((w) => !stop.has(w));
       const qs = [...new Set(key)];
+      if (!qs.length) return [];
       const s = docs.map((d) => ({ d, n: 0, strong: 0 }));
       for (const w of qs) {
         const v = docs.map((d) => [Math.max(best(w, d.q) * 3, best(w, d.k) * 3), best(w, d.a)]);
@@ -227,7 +231,10 @@
     $$('[data-try]').forEach((b) => { b.onclick = () => { input.value = b.textContent; go(); }; });
     $('[data-clear]').onclick = () => { input.value = ''; run(); input.focus({ preventScroll: true }); };
     const openHash = () => {
-      const el = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+      if (location.hash.length <= 1) return;
+      let id = '';
+      try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+      const el = document.getElementById(id);
       if (el && el.matches('.answers details')) { el.open = true; el.scrollIntoView({ block: 'center' }); }
     };
     addEventListener('hashchange', openHash); openHash();

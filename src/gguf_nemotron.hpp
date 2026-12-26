@@ -44,6 +44,8 @@ struct NemotronHparams {
     int n_experts_used = 6;
     int ffn_exp = 1856;
     int ffn_shexp = 3712;
+    int ffn_dim = 0;        // scalar FFN width (used by qwen3)
+    int context_length = 0; // model max context length from GGUF
     float rms_eps = 1e-5f;
     float expert_weights_scale = 2.5f;
     bool expert_weights_norm = true;
@@ -69,7 +71,9 @@ public:
 
     NemotronHparams hp{};
     std::string arch;
+    std::string model_name;
     std::string tok_model;
+    std::string tok_pre;
     uint64_t alignment = 32;
     std::vector<std::string> vocab;
     std::vector<int32_t> token_types;
@@ -94,7 +98,9 @@ public:
     void reset_meta() {
         hp = NemotronHparams{};
         arch.clear();
+        model_name.clear();
         tok_model.clear();
+        tok_pre.clear();
         alignment = 32;
         tensors.clear();
         vocab.clear();
@@ -113,7 +119,7 @@ public:
             return "";
         }
         const std::size_t fsz = static_cast<std::size_t>(st.st_size);
-        const std::size_t map_sz = std::min<std::size_t>(fsz, 4ULL * 1024ULL * 1024ULL);
+        const std::size_t map_sz = std::min<std::size_t>(fsz, 16ULL * 1024ULL * 1024ULL);
         void *p = mmap(nullptr, map_sz, PROT_READ, MAP_PRIVATE, pfd, 0);
         ::close(pfd);
         if (p == MAP_FAILED) return "";
@@ -160,7 +166,7 @@ public:
         off = 4;
         uint32_t ver = 0; uint64_t n_tensors = 0, n_kv = 0;
         if (!rpod(ver) || !rpod(n_tensors) || !rpod(n_kv) || ver < 2 || ver > 3) { cleanup(); return ""; }
-        const uint64_t lim = std::min<uint64_t>(n_kv, 4096ULL);
+        const uint64_t lim = std::min<uint64_t>(n_kv, 16384ULL);
         for (uint64_t i = 0; i < lim; ++i) {
             uint64_t klen = 0;
             if (!rpod(klen) || klen > 4096 || klen > rem()) break;
@@ -391,6 +397,7 @@ private:
             std::string k = rstr(4096);
             uint32_t vt = 0; rpod(vt);
             if (k == "general.architecture" && vt == 8) { arch = rstr(256); }
+            else if (k == "general.name" && vt == 8) { model_name = rstr(256); }
             else if (k == "general.alignment" && vt == 4) {
                 uint32_t a = 0; rpod(a);
                 if (a == 0 || a > MAX_ALIGNMENT || (a & (a - 1U)) != 0) {
@@ -399,19 +406,27 @@ private:
                 alignment = a;
             }
             else if (k == "tokenizer.ggml.model" && vt == 8) { tok_model = rstr(256); }
-            else if ((k == "nemotron_h_moe.block_count" || k == "maple.block_count") && vt == 4) { hp.n_layers = read_u32_as_int("block_count"); }
-            else if ((k == "nemotron_h_moe.embedding_length" || k == "maple.embedding_length") && vt == 4) { hp.d_model = read_u32_as_int("embedding_length"); }
-            else if ((k == "nemotron_h_moe.vocab_size" || k == "maple.vocab_size") && vt == 4) { hp.vocab_size = read_u32_as_int("vocab_size"); }
-            else if ((k == "nemotron_h_moe.attention.head_count" || k == "maple.attention.head_count") && vt == 4) { hp.n_head = read_u32_as_int("head_count"); }
-            else if (k == "maple.attention.head_count_kv" && vt == 4) { hp.n_head_kv = read_u32_as_int("head_count_kv"); }
-            else if ((k == "nemotron_h_moe.attention.key_length" || k == "maple.attention.key_length") && vt == 4) { hp.head_dim = read_u32_as_int("key_length"); }
+            else if (k == "tokenizer.ggml.pre" && vt == 8) { tok_pre = rstr(256); }
+            else if ((k == "nemotron_h_moe.block_count" || k == "maple.block_count" || k == "qwen3.block_count") && vt == 4) { hp.n_layers = read_u32_as_int("block_count"); }
+            else if ((k == "nemotron_h_moe.embedding_length" || k == "maple.embedding_length" || k == "qwen3.embedding_length") && vt == 4) { hp.d_model = read_u32_as_int("embedding_length"); }
+            else if ((k == "nemotron_h_moe.vocab_size" || k == "maple.vocab_size" || k == "qwen3.vocab_size") && vt == 4) {
+                hp.vocab_size = read_u32_as_int("vocab_size");
+                if (hp.vocab_size <= 0 || hp.vocab_size > 2000000) {
+                    throw std::runtime_error("Invalid GGUF vocab_size: " + std::to_string(hp.vocab_size));
+                }
+            }
+            else if ((k == "nemotron_h_moe.attention.head_count" || k == "maple.attention.head_count" || k == "qwen3.attention.head_count") && vt == 4) { hp.n_head = read_u32_as_int("head_count"); }
+            else if ((k == "maple.attention.head_count_kv" || k == "qwen3.attention.head_count_kv") && vt == 4) { hp.n_head_kv = read_u32_as_int("head_count_kv"); }
+            else if ((k == "nemotron_h_moe.attention.key_length" || k == "maple.attention.key_length" || k == "qwen3.attention.key_length") && vt == 4) { hp.head_dim = read_u32_as_int("key_length"); }
+            else if (k == "qwen3.feed_forward_length" && vt == 4) { hp.ffn_dim = read_u32_as_int("feed_forward_length"); }
+            else if (k == "qwen3.context_length" && vt == 4) { hp.context_length = read_u32_as_int("context_length"); }
             else if (k == "nemotron_h_moe.attention.head_count_kv" && vt == 9) { read_i32_arr(hp.n_head_kv_arr, "head_count_kv"); }
             else if (k == "nemotron_h_moe.feed_forward_length" && vt == 9) { read_i32_arr(hp.ff_len_arr, "feed_forward_length"); }
-            else if ((k == "nemotron_h_moe.attention.layer_norm_rms_epsilon" || k == "maple.attention.layer_norm_rms_epsilon") && vt == 6) { rpod(hp.rms_eps); }
+            else if ((k == "nemotron_h_moe.attention.layer_norm_rms_epsilon" || k == "maple.attention.layer_norm_rms_epsilon" || k == "qwen3.attention.layer_norm_rms_epsilon") && vt == 6) { rpod(hp.rms_eps); }
             else if (k == "maple.attention.sliding_window" && vt == 4) { hp.sliding_window = read_u32_as_int("sliding_window"); }
             else if (k == "maple.attention.sliding_window_pattern" && vt == 9) { read_bool_arr(hp.sliding_window_pattern, "sliding_window_pattern"); }
-            else if (k == "maple.rope.freq_base" && vt == 6) { rpod(hp.rope_freq_base); }
-            else if (k == "maple.rope.dimension_count" && vt == 4) { hp.rope_dim = read_u32_as_int("rope.dimension_count"); }
+            else if ((k == "maple.rope.freq_base" || k == "qwen3.rope.freq_base") && vt == 6) { rpod(hp.rope_freq_base); }
+            else if ((k == "maple.rope.dimension_count" || k == "qwen3.rope.dimension_count") && vt == 4) { hp.rope_dim = read_u32_as_int("rope.dimension_count"); }
             else if (k == "maple.swiglu_clamp_exp" && vt == 9) { read_f32_arr(hp.swiglu_clamp_exp, "swiglu_clamp_exp"); }
             else if (k == "nemotron_h_moe.ssm.conv_kernel" && vt == 4) { hp.ssm_d_conv = read_u32_as_int("ssm.conv_kernel"); }
             else if (k == "nemotron_h_moe.ssm.inner_size" && vt == 4) { hp.ssm_d_inner = read_u32_as_int("ssm.inner_size"); }
@@ -451,6 +466,7 @@ private:
                 skip(skip, vt, 0);
             }
         }
+        tokenizer.single_digit_split = (tok_pre == "qwen2");
         tokenizer.init(vocab, token_types, merges);
         merges.clear(); merges.shrink_to_fit();
 
