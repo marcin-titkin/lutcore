@@ -99,6 +99,7 @@ if [ -z "${LUTCORE_MODEL_PATH:-}" ] && [ -f "${CONF_FILE}" ]; then
   done < "${CONF_FILE}"
 fi
 export OMP_PROC_BIND="${OMP_PROC_BIND:-true}"
+export OMP_PLACES="${OMP_PLACES:-cores}"
 export GOMP_SPINCOUNT="${GOMP_SPINCOUNT:-300000}"
 exec "${HOME}/.local/bin/lutcore-bin" "$@"
 WRAPPER

@@ -766,7 +766,7 @@ static void print_usage(const char *prog) {
         "  --prompt-file <path>   Read prompt from file\n"
         "  --raw-prompt <text>    Raw prompt without ChatML wrapper\n"
         "  --tokens <csv>         Comma-separated token IDs\n"
-        "  --threads <N>          OpenMP threads (default: 3, recommended on 4C/4T)\n"
+        "  --threads <N>          OpenMP threads (default: 3 on 4C/4T; use physical core count on SMT/HT CPUs)\n"
         "  --gen <N>              Max tokens to generate (default: 120)\n"
         "  --ctx <N>              Minimum KV context length (default: 2048, auto-scaled)\n"
         "  --sustained-sec <S>    Continuous thermal/throughput benchmark for S seconds\n"

@@ -15,7 +15,7 @@ export LUTCORE_MODEL_PATH=/path/to/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.g
 Options:
 - `--cooling <label>` — label recorded in the log header (e.g. `stock_closed`, `external_fan`)
 - `--duration <sec>` — total wall-clock run duration (default: `150`)
-- `--threads <N>` — OpenMP thread count (default: `3`, recommended for 4-core N100)
+- `--threads <N>` — OpenMP thread count (default: `3`, recommended for 4C/4T N100; on wider CPUs with SMT/HT, use your **physical core count** — e.g. `--threads 8` on 8C/16T — as SMT threads contend for memory bandwidth)
 - `--gen <tok>` — decode window size before resetting state (default: `120`)
 - `--model <path>` — path to GGUF file (defaults to `$LUTCORE_MODEL_PATH`)
 - `--out <file>` — output log file path
@@ -25,6 +25,10 @@ For fair comparison, close heavy background apps (browsers, Electron apps) and c
 ## Raw Author Logs
 
 - [`logs/stock_closed_3T_150s.txt`](logs/stock_closed_3T_150s.txt) — 150 s sustained run on Intel N100 (GMKtec NucBox G3, closed stock chassis, 3T ACTIVE): `1870 tok in 150.1 s`, `avg=15.39 tok/s`, `p50=15.82 tok/s`, `BEST=17.50 tok/s`, `T 68.0->86.0C (max 87.0C)`, `dTh=0`, `RSS=8790.3 MiB`, `Swap=0.0 MiB`.
+
+## Community Reports
+
+Independent sustained runs produced with `./benchmarks/run_sustained.sh` are welcome as results-only PRs adding raw logs under `benchmarks/logs/`.
 
 ## Parity / Quality Verification (Author Results, 2026-12-23)
 

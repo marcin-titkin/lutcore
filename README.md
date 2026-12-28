@@ -81,9 +81,11 @@ OMP_PROC_BIND=true OMP_WAIT_POLICY=ACTIVE ./lutcore \
   --threads 3 --gen 256 --ctx 2048
 
 # Sustained thermal benchmark (150 s)
-OMP_PROC_BIND=true OMP_WAIT_POLICY=ACTIVE ./lutcore \
+OMP_PROC_BIND=true OMP_PLACES=cores OMP_WAIT_POLICY=ACTIVE ./lutcore \
   --sustained-sec 150 --threads 3 --gen 120
 ```
+
+> **Thread tuning note (`--threads`):** `Vec-LUT 2b` is memory-bandwidth-bound. The default `--threads 3` is tuned for 4C/4T CPUs (like Intel N100); on wider CPUs with SMT/Hyper-Threading, set `--threads` to your **physical core count** (half the hardware threads, e.g. `--threads 8` on an 8C/16T Ryzen) with `OMP_PROC_BIND=true OMP_PLACES=cores`. Using all SMT threads typically reduces throughput due to L3/memory-controller contention.
 
 ## Website
 

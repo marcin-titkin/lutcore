@@ -67,7 +67,7 @@ mkdir -p "$(dirname "${OUT}")"
   echo "=== TOP MEMORY CONSUMERS ==="
   ps -eo pid,pcpu,pmem,comm --sort=-pmem | head -n 6
   echo "=== RUN: lutcore --sustained-sec ${DURATION} --threads ${THREADS} --gen ${GEN_WIN} ==="
-  OMP_PROC_BIND=true OMP_WAIT_POLICY=ACTIVE \
+  OMP_PROC_BIND="${OMP_PROC_BIND:-true}" OMP_PLACES="${OMP_PLACES:-cores}" OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-ACTIVE}" \
     "${BIN}" --model "${MODEL}" --sustained-sec "${DURATION}" --threads "${THREADS}" --gen "${GEN_WIN}"
 } 2>&1 | tee "${OUT}"
 
