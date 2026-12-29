@@ -1050,7 +1050,7 @@ try {
     }
 
     if (chat_mode && !gen_explicit) gen_n = 512;
-    if (serve_mode && !gen_explicit) gen_n = 2048;
+    if (serve_mode && !gen_explicit) gen_n = std::clamp(ctx_len / 4, 2048, 8192);
 
     // Fail fast on malformed --tokens syntax before loading the model
     if (!chat_mode && !serve_mode && eval_file.empty() && !has_prompt) {

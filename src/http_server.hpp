@@ -983,6 +983,7 @@ inline int run_http_server(RuntimeT &rt, const HttpServerConfig &cfg, Qwen3Embed
                 std::string("{\"status\":\"ok\",\"version\":\"") + LUTCORE_VERSION +
                 "\",\"model\":\"" + json_escape(cfg.model_id) +
                 "\",\"ctx\":" + std::to_string(rt.max_seq) +
+                ",\"default_max_tokens\":" + std::to_string(cfg.default_max_tokens) +
                 ",\"ctx_used\":" + std::to_string(ctx_snap) +
                 ",\"cached_tokens\":" + std::to_string(cached_snap) +
                 ",\"threads\":" + std::to_string(cfg.threads) +

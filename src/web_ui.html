@@ -613,6 +613,32 @@ details.think[open] summary::after { content: '▴'; }
 }
 .cite-pill:hover { background: var(--accent); color: var(--btn-ink); }
 .body table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; display: block; overflow-x: auto; }
+.trunc-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.trunc-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.trunc-btn {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  color: var(--accent-text);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.trunc-btn:hover { background: var(--accent); color: var(--btn-ink); border-color: var(--accent); }
 .body th, .body td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
 .body th { background: var(--surface-2); color: var(--accent-text); }
 .code-wrap { margin: 10px 0; border: 1px solid var(--border-2); border-radius: 10px; overflow: hidden; background: var(--code-bg); }
@@ -975,11 +1001,11 @@ details.think[open] summary::after { content: '▴'; }
         </div>
         <div class="field">
           <label for="temp" data-i18n="temperature">Temperature</label>
-          <input id="temp" type="number" value="0.00" min="0.00" max="2.00" step="0.05">
+          <input id="temp" type="number" value="0.60" min="0.00" max="2.00" step="0.05">
         </div>
         <div class="field">
           <label for="rp" data-i18n="repeatPenalty">Repeat penalty</label>
-          <input id="rp" type="number" value="1.12" min="1.00" max="2.00" step="0.01">
+          <input id="rp" type="number" value="1.08" min="1.00" max="2.00" step="0.01">
         </div>
         <div class="field">
           <label for="apiKey" data-i18n="apiKey">API key (optional)</label>
@@ -1154,7 +1180,11 @@ const I18N = {
     thinking: 'Thinking…',
     thought: 'Thought',
     quotaWarn: 'Browser storage full — older chats trimmed',
-    noTextFound: 'No matching passages found in loaded documents'
+    noTextFound: 'No matching passages found in loaded documents',
+    truncWarn: 'Stopped at Max tokens limit. Raise Max tokens in Settings or continue.',
+    continueBtn: 'Continue',
+    openSettings: 'Settings',
+    continuePrompt: 'Continue exactly where you left off without repeating previous lines.'
   },
   pl: {
     newChat: '＋ Nowy czat',
@@ -1216,7 +1246,11 @@ const I18N = {
     thinking: 'Myślenie…',
     thought: 'Analiza',
     quotaWarn: 'Pamięć przeglądarki pełna — usunięto najstarsze czaty',
-    noTextFound: 'Brak pasujących fragmentów w załadowanych dokumentach'
+    noTextFound: 'Brak pasujących fragmentów w załadowanych dokumentach',
+    truncWarn: 'Zatrzymano na limicie Max tokenów. Zwiększ limit w Ustawieniach lub kontynuuj.',
+    continueBtn: 'Kontynuuj',
+    openSettings: 'Ustawienia',
+    continuePrompt: 'Kontynuuj dokładnie od miejsca przerwania, bez powtarzania poprzednich linii.'
   }
 };
 
@@ -1291,16 +1325,23 @@ function applyLangUI() {
   renderActiveChat();
 }
 
+let maxTokCustom = false;
+
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('lutcore_ui_v2') || '{}');
     const theme = p.theme === 'light' ? 'light' : 'dark';
     applyTheme(theme, false);
     if (p.lang === 'pl' || p.lang === 'en') lang = p.lang;
+    maxTokCustom = !!p.maxTokCustom;
     if (p.maxTok) maxTokEl.value = p.maxTok;
     if (p.temp !== undefined) tempEl.value = p.temp;
     if (p.rp) {
       rpEl.value = (!p.rpVer && Number(p.rp) === 1) ? '1.12' : p.rp;
+    }
+    if ((!p.prefsVer || p.prefsVer < 2) && Number(tempEl.value) === 0 && Number(rpEl.value) === 1.12) {
+      tempEl.value = '0.60';
+      rpEl.value = '1.08';
     }
     if (typeof p.sysPrompt === 'string') sysPromptEl.value = p.sysPrompt;
     if (Array.isArray(p.chats) && p.chats.length) {
@@ -1316,9 +1357,11 @@ function savePrefs() {
     theme: document.documentElement.dataset.theme,
     lang,
     maxTok: maxTokEl.value,
+    maxTokCustom,
     temp: tempEl.value,
     rp: rpEl.value,
     rpVer: 1,
+    prefsVer: 2,
     sysPrompt: sysPromptEl.value,
     activeChatId
   };
@@ -1989,6 +2032,10 @@ function pollHealth(first = false) {
     modelId = d.model || 'lutcore';
     ctxMax = d.ctx || 0;
     isMaple = !!d.is_maple;
+    if (ctxMax > 0) maxTokEl.max = String(Math.max(2048, ctxMax));
+    if (!maxTokCustom && typeof d.default_max_tokens === 'number' && d.default_max_tokens >= 16) {
+      maxTokEl.value = String(d.default_max_tokens);
+    }
     const prevEmbed = embedReady;
     embedReady = !!d.embed_ready;
     embedModel = d.embed_model || '';
@@ -2260,11 +2307,16 @@ function renderActiveChat() {
     });
     return;
   }
-  c.messages.forEach((m, idx) => appendMsgNode(m.role, m.display || m.content, idx, m.tps, m.thinkSec, !!(m.ragSources && m.ragSources.length)));
+  c.messages.forEach((m, idx) => appendMsgNode(m.role, m.display || m.content, idx, m.tps, m.thinkSec, !!(m.ragSources && m.ragSources.length), m.finishReason || null));
   chatWrap.scrollTop = chatWrap.scrollHeight;
 }
 
-function appendMsgNode(role, text, idx, tps = null, thinkSec = null, hasSources = false) {
+function renderTruncBanner(finishReason) {
+  if (finishReason !== 'length') return '';
+  return `<div class="trunc-banner"><span>${esc(t('truncWarn'))}</span><div class="trunc-actions"><button type="button" class="trunc-btn" data-continue-msg>${esc(t('continueBtn'))}</button><button type="button" class="trunc-btn" data-open-settings>${esc(t('openSettings'))}</button></div></div>`;
+}
+
+function appendMsgNode(role, text, idx, tps = null, thinkSec = null, hasSources = false, finishReason = null) {
   const wb = chatEl.querySelector('.welcome');
   if (wb) wb.remove();
   const row = document.createElement('div');
@@ -2277,6 +2329,7 @@ function appendMsgNode(role, text, idx, tps = null, thinkSec = null, hasSources 
       <div class="msg-avatar" aria-hidden="true">${LOGO_SVG}</div>
       <div class="msg-content">
         <div class="body">${renderMarkdown(text, false, thinkSec, hasSources)}</div>
+        <div class="trunc-slot">${renderTruncBanner(finishReason)}</div>
         <div class="msg-foot">
           <button type="button" class="foot-btn" data-copy-msg>${COPY_SVG} ${esc(t('copy'))}</button>
           <button type="button" class="foot-btn" data-listen-msg>${LISTEN_SVG} ${esc(t('listen'))}</button>
@@ -2359,7 +2412,7 @@ async function runGeneration(rowEl, injectedRag = false, ragSources = null) {
 
   const headers = authHeaders({ 'Content-Type': 'application/json' });
   let thinkDoneSec = null, full = '', toks = 0, paintTimer = null, lastPaint = 0;
-  let serverTimings = null, serverUsage = null;
+  let serverTimings = null, serverUsage = null, finishReason = null;
 
   try {
     const res = await fetch('/v1/chat/completions', {
@@ -2450,6 +2503,8 @@ async function runGeneration(rowEl, injectedRag = false, ragSources = null) {
           }
           if (obj.timings) serverTimings = obj.timings;
           if (obj.usage) serverUsage = obj.usage;
+          const fr = obj.choices?.[0]?.finish_reason;
+          if (fr) finishReason = fr;
           const delta = obj.choices?.[0]?.delta?.content || '';
           if (delta) {
             if (!tFirst) {
@@ -2480,6 +2535,8 @@ async function runGeneration(rowEl, injectedRag = false, ragSources = null) {
       : (toks > 1 ? ((toks - 1) / dt).toFixed(1) : (toks / dt).toFixed(1));
     if (genChatId === activeChatId) {
       body.innerHTML = renderMarkdown(full, false, thinkDoneSec, hasSrc);
+      const truncSlot = rowEl.querySelector('.trunc-slot');
+      if (truncSlot) truncSlot.innerHTML = renderTruncBanner(finishReason);
       tpsEl.textContent = `${finalTps} tok/s`;
     }
     $('telDecode').textContent = finalTps;
@@ -2494,7 +2551,8 @@ async function runGeneration(rowEl, injectedRag = false, ragSources = null) {
       content: full,
       tps: finalTps,
       thinkSec: thinkDoneSec,
-      ragSources: hasSrc ? ragSources : null
+      ragSources: hasSrc ? ragSources : null,
+      finishReason
     });
     savePrefs();
     setTelStateKey('ready', false);
@@ -2734,13 +2792,30 @@ chatEl.addEventListener('click', e => {
         renderSources();
       }
       row.querySelector('.body').innerHTML = '';
+      const ts = row.querySelector('.trunc-slot');
+      if (ts) ts.innerHTML = '';
       row.querySelector('.turn-tps').textContent = '';
       runGeneration(row, false, savedSources);
     }
+    return;
+  }
+  const contBtn = e.target.closest('[data-continue-msg]');
+  if (contBtn && !controller) {
+    inputEl.value = t('continuePrompt');
+    autoGrow();
+    send();
+    return;
+  }
+  const setBtn = e.target.closest('[data-open-settings]');
+  if (setBtn) {
+    settingsDrawer.classList.add('open');
+    maxTokEl.focus();
+    if (typeof maxTokEl.select === 'function') maxTokEl.select();
   }
 });
 
-[maxTokEl, tempEl, rpEl, sysPromptEl].forEach(el => el.addEventListener('change', savePrefs));
+maxTokEl.addEventListener('change', () => { maxTokCustom = true; savePrefs(); });
+[tempEl, rpEl, sysPromptEl].forEach(el => el.addEventListener('change', savePrefs));
 apiKeyEl.addEventListener('change', () => pollHealth(true));
 sendBtn.onclick = send;
 inputEl.addEventListener('input', autoGrow);

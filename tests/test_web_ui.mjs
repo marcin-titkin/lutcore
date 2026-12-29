@@ -164,4 +164,15 @@ if (!errStatus.err || !errStatus.html.includes("data-retry-doc")) {
 }
 console.log("[PASS] JS: Embedding 503 shows visible BM25-only error + Retry button");
 
+// 9. Web UI sampling defaults & length-truncation banner
+if (!html.includes('id="temp" type="number" value="0.60"') || !html.includes('id="rp" type="number" value="1.08"')) {
+  throw new Error("Expected default temp=0.60 and rp=1.08 in src/web_ui.html");
+}
+const truncLen = vm.runInContext(`renderTruncBanner("length")`, ctx);
+const truncStop = vm.runInContext(`renderTruncBanner("stop")`, ctx);
+if (!truncLen.includes("data-continue-msg") || !truncLen.includes("data-open-settings") || truncStop !== "") {
+  throw new Error("Unexpected truncation banner output: " + JSON.stringify({ truncLen, truncStop }));
+}
+console.log("[PASS] JS: Sampling defaults (temp=0.60, rp=1.08) and length-truncation banner verified");
+
 console.log("\nALL WEB UI JS REGRESSION TESTS PASSED!");
